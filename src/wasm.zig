@@ -80,7 +80,7 @@ export fn zisp_output_len() usize {
 fn jsCallFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = Evaluator.fromOpaque(p);
     if (args.len != 2) return Error.WrongArgCount;
-    if (!heap.isString(args[0])) return Error.TypeError;
+    if (!heap.isString(args[0])) return ev.typeMismatch(args[0], "STRING");
 
     var request = std.Io.Writer.Allocating.init(gpa);
     defer request.deinit();
@@ -157,6 +157,26 @@ fn encodeValue(ev: *Evaluator, w: *std.Io.Writer, v: Value) (Error || std.Io.Wri
         }
         return w.writeByte(']');
     }
+    return unencodable(ev, v);
+}
+
+/// A type error for a value JavaScript has nothing to stand for.
+fn unencodable(ev: *Evaluator, v: Value) Error {
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(v);
+    try held.push(try ev.heap.list(&.{ try ev.interner.intern("EQL"), try ev.interner.internKeyword("FALSE") }));
+    ev.error_expected = try ev.heap.list(&.{
+        try ev.interner.intern("OR"),
+        try ev.interner.intern("BOOLEAN"),
+        held.items()[1],
+        try ev.interner.intern("CHARACTER"),
+        try ev.interner.intern("STRING"),
+        try ev.interner.intern("REAL"),
+        try ev.interner.intern("LIST"),
+        try ev.interner.intern("VECTOR"),
+    });
+    ev.error_datum = held.items()[0];
     return Error.TypeError;
 }
 

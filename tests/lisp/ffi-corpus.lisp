@@ -31,7 +31,9 @@
 ;; Arguments: integers within the range of their C type, characters as
 ;; chars, reals as floats and doubles, and pointers, NIL and strings as
 ;; pointers.
-(eq (handler-case (c-abs (expt 2 40)) (type-error () :signaled)) :signaled)
+(equal (handler-case (c-abs (expt 2 40))
+         (type-error (c) (list (type-error-datum c) (type-error-expected-type c))))
+       (list (expt 2 40) '(integer -2147483648 2147483647)))
 (eq (handler-case (c-abs "text") (type-error () :signaled)) :signaled)
 (progn
   (defcfun "toupper" :int (c :int))

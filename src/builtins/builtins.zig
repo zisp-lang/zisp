@@ -173,6 +173,8 @@ pub fn registerNatives(ev: *Evaluator) !void {
     _ = try ev.defineNative("%LAST-ERROR-STREAM", &lastErrorStreamFn);
     _ = try ev.defineNative("%LAST-ERROR-PATHNAME", &lastErrorPathnameFn);
     _ = try ev.defineNative("%LAST-ERROR-OBJECT", &lastErrorObjectFn);
+    _ = try ev.defineNative("%LAST-ERROR-REPORT", &lastErrorReportFn);
+    _ = try ev.defineNative("%LAST-ARITHMETIC-OPERATION", &lastArithmeticOperationFn);
 
     _ = try ev.defineNative("RPLACA", &rplacaFn);
     _ = try ev.defineNative("RPLACD", &rplacdFn);
@@ -457,65 +459,63 @@ fn eltIndex(v: Value) Error!usize {
     return @intCast(v.toFixnum());
 }
 
+/// An index into a sequence of `length` elements, which `elt` and its
+/// setter reject with the range it has to be in.
+fn sequenceIndex(ev: *Evaluator, v: Value, length: usize) Error!usize {
+    if (v.isFixnum() and v.toFixnum() >= 0 and v.toFixnum() < length) return @intCast(v.toFixnum());
+    return ev.indexMismatch(v, length);
+}
+
+fn listLength(list: Value) usize {
+    var count: usize = 0;
+    var cur = list;
+    while (cur.isCons()) : (cur = heap.cdr(cur)) count += 1;
+    return count;
+}
+
 fn eltFn(p: *anyopaque, args: []const Value) Error!Value {
-    _ = p;
+    const ev = evaluator(p);
     if (args.len != 2) return Error.WrongArgCount;
-    const i = try eltIndex(args[1]);
     if (args[0].isCons() or isNil(args[0])) {
+        var n = try sequenceIndex(ev, args[1], listLength(args[0]));
         var cur = args[0];
-        var n = i;
-        while (cur.isCons()) {
-            if (n == 0) return heap.car(cur);
-            n -= 1;
-            cur = heap.cdr(cur);
-        }
-        return Error.TypeError;
+        while (n > 0) : (n -= 1) cur = heap.cdr(cur);
+        return heap.car(cur);
     }
-    return elementOf(args[0], args[1]);
+    return elementOf(ev, args[0], args[1]);
 }
 
 fn setEltFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 3) return Error.WrongArgCount;
-    const i = try eltIndex(args[1]);
     if (args[0].isCons()) {
+        var n = try sequenceIndex(ev, args[1], listLength(args[0]));
         var cur = args[0];
-        var n = i;
-        while (cur.isCons()) {
-            if (n == 0) {
-                heap.setCar(ev.heap, cur, args[2]);
-                return args[2];
-            }
-            n -= 1;
-            cur = heap.cdr(cur);
-        }
-        return Error.TypeError;
+        while (n > 0) : (n -= 1) cur = heap.cdr(cur);
+        heap.setCar(ev.heap, cur, args[2]);
+        return args[2];
     }
     return setElementOf(ev, args[0], args[1], args[2]);
 }
 
 /// One element of a vector or a string, bounds-checked.
-fn elementOf(seq: Value, index_v: Value) Error!Value {
-    const i = try eltIndex(index_v);
+fn elementOf(ev: *Evaluator, seq: Value, index_v: Value) Error!Value {
     if (heap.isString(seq)) {
         const chars = heap.asString(seq).constSlice();
-        if (i >= chars.len) return Error.TypeError;
-        return Value.fromChar(@intCast(chars[i]));
+        return Value.fromChar(@intCast(chars[try sequenceIndex(ev, index_v, chars.len)]));
     }
-    if (!heap.isArray(seq)) return Error.TypeError;
+    if (!heap.isArray(seq)) return ev.typeMismatch(seq, "SEQUENCE");
     const slots = heap.arrayActive(seq);
-    if (i >= slots.len) return Error.TypeError;
-    return slots[i];
+    return slots[try sequenceIndex(ev, index_v, slots.len)];
 }
 
 fn setElementOf(ev: *Evaluator, seq: Value, index_v: Value, new_value: Value) Error!Value {
-    const i = try eltIndex(index_v);
-    if (heap.isString(seq)) {
-        if (i >= heap.asString(seq).len) return Error.TypeError;
-    } else {
-        if (!heap.isArray(seq)) return ev.typeMismatch(seq, "SEQUENCE");
-        if (i >= heap.arrayActive(seq).len) return Error.TypeError;
-    }
+    const i = if (heap.isString(seq))
+        try sequenceIndex(ev, index_v, @intCast(heap.asString(seq).len))
+    else if (heap.isArray(seq))
+        try sequenceIndex(ev, index_v, heap.arrayActive(seq).len)
+    else
+        return ev.typeMismatch(seq, "SEQUENCE");
     try arrays.storeAt(ev.heap, seq, i, new_value);
     return new_value;
 }
@@ -542,25 +542,22 @@ fn structureNameFn(p: *anyopaque, args: []const Value) Error!Value {
     return heap.asStructure(args[0]).name;
 }
 
-fn structureSlotIndex(args: []const Value) Error!usize {
-    if (!heap.isStructure(args[0])) return Error.TypeError;
-    const i = try eltIndex(args[1]);
-    const obj = heap.asStructure(args[0]);
-    if (i >= obj.len) return Error.TypeError;
-    return i;
+fn structureSlotIndex(ev: *Evaluator, args: []const Value) Error!usize {
+    if (!heap.isStructure(args[0])) return ev.typeMismatch(args[0], "STRUCTURE-OBJECT");
+    return sequenceIndex(ev, args[1], @intCast(heap.asStructure(args[0]).len));
 }
 
 fn structureRefFn(p: *anyopaque, args: []const Value) Error!Value {
-    _ = p;
+    const ev = evaluator(p);
     if (args.len != 2) return Error.WrongArgCount;
-    const index = try structureSlotIndex(args);
+    const index = try structureSlotIndex(ev, args);
     return heap.asStructure(args[0]).slice()[index];
 }
 
 fn setStructureRefFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 3) return Error.WrongArgCount;
-    heap.setSlot(ev.heap, args[0], try structureSlotIndex(args[0..2]), args[2]);
+    heap.setSlot(ev.heap, args[0], try structureSlotIndex(ev, args[0..2]), args[2]);
     return args[2];
 }
 
@@ -721,6 +718,29 @@ fn lastErrorObjectFn(p: *anyopaque, args: []const Value) Error!Value {
     const object = ev.error_object;
     ev.error_object = .{ .raw = 0 };
     return if (object.raw == 0) value.NIL else object;
+}
+
+/// The format control and arguments reporting the last native failure,
+/// as a list, or NIL, which is taken so it is reported once.
+fn lastErrorReportFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 0) return Error.WrongArgCount;
+    const report = ev.error_report;
+    ev.error_report = .{ .raw = 0 };
+    return if (report.raw == 0) value.NIL else report;
+}
+
+/// The function the last native arithmetic failure came from consed
+/// onto its arguments, or NIL, which is taken so it is reported once.
+fn lastArithmeticOperationFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 0) return Error.WrongArgCount;
+    const operation = ev.error_operation;
+    const operands = ev.error_operands;
+    ev.error_operation = .{ .raw = 0 };
+    ev.error_operands = .{ .raw = 0 };
+    if (operation.raw == 0) return value.NIL;
+    return ev.heap.allocCons(operation, operands);
 }
 
 /// The pathname designator the last native file failure was about, or

@@ -522,7 +522,8 @@ fn destructuringBind(ev: *Evaluator, args: Value) Error!Value {
     defer ev.unwindSpecials(mark);
     _ = try ev.env.pushValueFrame();
     defer ev.env.popValueFrame();
-    try lambda_list.bindPattern(ev, pattern, expr_val, ev.env.top_value.?, body);
+    lambda_list.bindPattern(ev, pattern, expr_val, ev.env.top_value.?, body) catch |failure|
+        return ev.noteMismatch(failure, held.items()[0], pattern);
     return prognBody(ev, body);
 }
 

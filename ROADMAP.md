@@ -815,14 +815,14 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.2.5. A script starting with `#!/usr/bin/env zisp` fails with `ReaderError`. Acceptance: a first line starting with `#!` is skipped, and a script with it runs when made executable
   - [x] 13.2.6. `*standard-input*` is an empty string stream: `printf 'a\nb\n' | zisp script.lisp` reads nothing, `(read-line)` under `--batch` signals end of file, and `y-or-n-p` cannot read piped input. Acceptance: `*standard-input*` reads the process's stdin
   - [x] 13.2.7. `*error-output*` writes to stdout, and the six standard stream variables hold one console stream rather than synonym streams. Acceptance: `*error-output*` writes to stderr, and `(synonym-stream-symbol *standard-output*)` returns a symbol
-- [ ] 13.3. Condition reports and slots
-  - [ ] 13.3.1. Arithmetic, file, end-of-file and parse errors have no report: `(princ-to-string c)` gives `"#<DIVISION-BY-ZERO>"`, `"#<FILE-ERROR>"`, `"#<PARSE-ERROR>"`. Several `program-error`s print as `#<PROGRAM-ERROR>`. Acceptance: each prints a message naming what failed
-  - [ ] 13.3.2. Index and bound errors (`(elt "abc" 5)`, `(subseq "abc" 1 10)`, `(find 3 '(1 2 3) :start 5)`) report "An argument is not of the type the function needs." without the value. An unknown `:external-format` such as `:ebcdic` reports the same. Acceptance: each report names the value and what was expected
-  - [ ] 13.3.3. `arithmetic-error-operation` and `arithmetic-error-operands` return NIL for `(/ 7 0)` and for a float overflow. Acceptance: they return the function and its arguments
-  - [ ] 13.3.4. An out-of-range integer FFI argument signals `type-error` whose `type-error-expected-type` is NIL. Acceptance: it is the C type's integer range
-  - [ ] 13.3.5. A caught `ext:fasl-version-error` returns NIL from `file-error-pathname`. Acceptance: it returns the fasl's pathname
-  - [ ] 13.3.6. `loop` syntax errors have the type `COMMON-LISP::%SIMPLE-PROGRAM-ERROR`, which `type-of` shows. Acceptance: `type-of` returns an exported condition type
-  - [ ] 13.3.7. `make-hash-table :weakness` signals a `program-error` with no message. Acceptance: the report names the unknown keyword
+- [x] 13.3. Condition reports and slots
+  - [x] 13.3.1. Arithmetic, file, end-of-file and parse errors have no report: `(princ-to-string c)` gives `"#<DIVISION-BY-ZERO>"`, `"#<FILE-ERROR>"`, `"#<PARSE-ERROR>"`. Several `program-error`s print as `#<PROGRAM-ERROR>`. Acceptance: each prints a message naming what failed
+  - [x] 13.3.2. Index and bound errors (`(elt "abc" 5)`, `(subseq "abc" 1 10)`, `(find 3 '(1 2 3) :start 5)`) report "An argument is not of the type the function needs." without the value. An unknown `:external-format` such as `:ebcdic` reports the same. Acceptance: each report names the value and what was expected
+  - [x] 13.3.3. `arithmetic-error-operation` and `arithmetic-error-operands` return NIL for `(/ 7 0)` and for a float overflow. Acceptance: they return the function and its arguments
+  - [x] 13.3.4. An out-of-range integer FFI argument signals `type-error` whose `type-error-expected-type` is NIL. Acceptance: it is the C type's integer range
+  - [x] 13.3.5. A caught `ext:fasl-version-error` returns NIL from `file-error-pathname`. Acceptance: it returns the fasl's pathname
+  - [x] 13.3.6. `loop` syntax errors have the type `COMMON-LISP::%SIMPLE-PROGRAM-ERROR`, which `type-of` shows. Acceptance: `type-of` returns an exported condition type
+  - [x] 13.3.7. `make-hash-table :weakness` signals a `program-error` with no message. Acceptance: the report names the unknown keyword
 - [ ] 13.4. Numbers and format
   - [ ] 13.4.1. `(format nil "~2F" 0.5)` returns `".0"` and `(format nil "~2F" 0.7)` returns `"1.0"`. Acceptance: they return `".5"` and `".7"`
   - [ ] 13.4.2. `(log (expt 10 400))` signals `floating-point-overflow`. Acceptance: it returns about 921.03, as SBCL does

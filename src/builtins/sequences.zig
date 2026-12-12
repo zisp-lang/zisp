@@ -197,12 +197,19 @@ fn copySeqFn(p: *anyopaque, args: []const Value) Error!Value {
 
 /// A bounding index: nil means "leave the default", anything else must be
 /// a non-negative integer no larger than `limit`.
-fn boundValue(v: Value, limit: usize) Error!?usize {
+pub fn boundValue(ev: *Evaluator, v: Value, limit: usize) Error!?usize {
     if (v.equalsRaw(value.NIL)) return null;
-    if (!v.isFixnum() or v.toFixnum() < 0) return Error.TypeError;
+    if (!v.isFixnum() or v.toFixnum() < 0) return ev.rangeMismatch(v, 0, null);
     const n: usize = @intCast(v.toFixnum());
-    if (n > limit) return Error.TypeError;
+    if (n > limit) return ev.rangeMismatch(v, 0, limit);
     return n;
+}
+
+/// A `start` and `end` into a sequence of `length` elements, which a
+/// start past the end is rejected with the range it has to be in.
+pub fn checkedRegion(ev: *Evaluator, start: usize, end: usize, length: usize) Error!void {
+    if (end > length) return ev.rangeMismatch(Value.fromFixnum(@intCast(end)), @min(start, length), length);
+    if (start > end) return ev.rangeMismatch(Value.fromFixnum(@intCast(start)), 0, end);
 }
 
 fn subseqFn(p: *anyopaque, args: []const Value) Error!Value {
@@ -212,12 +219,12 @@ fn subseqFn(p: *anyopaque, args: []const Value) Error!Value {
     defer elements.deinit(ev.allocator);
     try collectElements(ev, args[0], &elements);
 
-    const start = (try boundValue(args[1], elements.items.len)) orelse 0;
+    const start = (try boundValue(ev, args[1], elements.items.len)) orelse 0;
     const end = if (args.len == 3)
-        (try boundValue(args[2], elements.items.len)) orelse elements.items.len
+        (try boundValue(ev, args[2], elements.items.len)) orelse elements.items.len
     else
         elements.items.len;
-    if (start > end) return Error.TypeError;
+    try checkedRegion(ev, start, end, elements.items.len);
     return buildLike(ev, args[0], elements.items[start..end]);
 }
 
@@ -339,21 +346,21 @@ const Options = struct {
             .key => self.key = if (given.equalsRaw(value.NIL)) null else try callable(ev, given),
             .test_fn => self.test_fn = try callable(ev, given),
             .test_not => self.test_not = try callable(ev, given),
-            .start => self.start = (try boundValue(given, std.math.maxInt(i32))) orelse 0,
-            .end => self.end = try boundValue(given, std.math.maxInt(i32)),
+            .start => self.start = (try boundValue(ev, given, std.math.maxInt(i32))) orelse 0,
+            .end => self.end = try boundValue(ev, given, std.math.maxInt(i32)),
             .from_end => self.from_end = !given.equalsRaw(value.NIL),
             .count => self.count = try countLimit(given),
             .initial_value => self.initial_value = given,
-            .start1 => self.start1 = (try boundValue(given, std.math.maxInt(i32))) orelse 0,
-            .end1 => self.end1 = try boundValue(given, std.math.maxInt(i32)),
-            .start2 => self.start2 = (try boundValue(given, std.math.maxInt(i32))) orelse 0,
-            .end2 => self.end2 = try boundValue(given, std.math.maxInt(i32)),
+            .start1 => self.start1 = (try boundValue(ev, given, std.math.maxInt(i32))) orelse 0,
+            .end1 => self.end1 = try boundValue(ev, given, std.math.maxInt(i32)),
+            .start2 => self.start2 = (try boundValue(ev, given, std.math.maxInt(i32))) orelse 0,
+            .end2 => self.end2 = try boundValue(ev, given, std.math.maxInt(i32)),
         }
     }
 
     /// Clamp `:start` / `:end` to a sequence of `len` elements.
-    fn region(self: Options, len: usize) Error!Region {
-        return Region.of(self.start, self.end, len);
+    fn region(self: Options, ev: *Evaluator, len: usize) Error!Region {
+        return Region.of(ev, self.start, self.end, len);
     }
 };
 
@@ -361,9 +368,10 @@ const Region = struct {
     start: usize,
     end: usize,
 
-    fn of(start: usize, given_end: ?usize, sequence_length: usize) Error!Region {
+    fn of(ev: *Evaluator, start: usize, given_end: ?usize, sequence_length: usize) Error!Region {
         const end = given_end orelse sequence_length;
-        if (start > sequence_length or end > sequence_length or start > end) return Error.TypeError;
+        if (start > sequence_length) return ev.rangeMismatch(Value.fromFixnum(@intCast(start)), 0, sequence_length);
+        try checkedRegion(ev, start, end, sequence_length);
         return .{ .start = start, .end = end };
     }
 
@@ -491,7 +499,7 @@ fn reduceFn(p: *anyopaque, args: []const Value) Error!Value {
 
     var elements = try Elements.of(ev, args[1]);
     defer elements.deinit(ev);
-    const region = try options.region(elements.items.items.len);
+    const region = try options.region(ev, elements.items.items.len);
 
     var subjects: std.ArrayList(Value) = .empty;
     defer subjects.deinit(ev.allocator);
@@ -538,7 +546,7 @@ fn scan(
     matcher: Matcher,
     want: Want,
 ) Error!Value {
-    const region = try options.region(elements.len);
+    const region = try options.region(ev, elements.len);
     var i: usize = region.start;
     while (i < region.end) : (i += 1) {
         const index = if (options.from_end) region.end - 1 - (i - region.start) else i;
@@ -579,7 +587,7 @@ fn search(ev: *Evaluator, args: []const Value, spec: SearchSpec) Error!Value {
     defer elements.deinit(ev);
     if (spec.want) |want| return scan(ev, elements.items.items, options, matcher, want);
 
-    const region = try options.region(elements.items.items.len);
+    const region = try options.region(ev, elements.items.items.len);
     const counted = elements.items.items[region.start..region.end];
     var total: i64 = 0;
     for (0..counted.len) |step| {
@@ -665,7 +673,7 @@ fn markMatches(
     matcher: Matcher,
     marks: []bool,
 ) Error!void {
-    const region = try options.region(elements.len);
+    const region = try options.region(ev, elements.len);
     var budget: i64 = options.count orelse std.math.maxInt(i64);
     var i: usize = region.start;
     while (i < region.end and budget > 0) : (i += 1) {
@@ -889,8 +897,8 @@ const Pair = struct {
         errdefer second.deinit(ev);
         return .{
             .options = options,
-            .region1 = try Region.of(options.start1, options.end1, first.items.items.len),
-            .region2 = try Region.of(options.start2, options.end2, second.items.items.len),
+            .region1 = try Region.of(ev, options.start1, options.end1, first.items.items.len),
+            .region2 = try Region.of(ev, options.start2, options.end2, second.items.items.len),
             .first = first,
             .second = second,
         };

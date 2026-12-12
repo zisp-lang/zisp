@@ -47,6 +47,14 @@ pub const NativeError = error{
     FaslVersion,
 } || std.mem.Allocator.Error || std.Io.Writer.Error;
 
+/// How many arguments a function takes: the required ones, then the
+/// optional ones, and whether it takes any past those.
+pub const Arity = struct {
+    required: usize,
+    optional: usize,
+    more: bool,
+};
+
 pub const Closure = struct {
     params: Value,
     body: Value,

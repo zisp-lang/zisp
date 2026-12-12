@@ -198,7 +198,9 @@ around it, and the index where reading stopped."
            (loop while (and (< index end) (%whitespace-char-p (char string index)))
                  do (incf index))
            (when (or (= digits 0) (< index end))
-             (error 'parse-error))
+             (error 'parse-error
+                    '%report (list "~S is not an integer in radix ~D: it stops at index ~D."
+                                   (subseq string start end) radix index)))
            (values (* sign value) index)))))
 
 ;;; --- talking to the user ---

@@ -540,8 +540,8 @@ fn expectVersionError(bytes: []const u8) !void {
     defer testing.allocator.free(path);
     const form = try std.fmt.allocPrint(
         testing.allocator,
-        "(handler-case (progn (load \"{s}\") :loaded) (ext:fasl-version-error () :refused))",
-        .{path},
+        "(handler-case (progn (load \"{s}\") :loaded) (ext:fasl-version-error (c) (if (equal (namestring (file-error-pathname c)) \"{s}\") :refused :unnamed)))",
+        .{ path, path },
     );
     defer testing.allocator.free(form);
     const got = try fx.evalStr(form);

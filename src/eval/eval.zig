@@ -190,6 +190,12 @@ pub const Evaluator = struct {
     error_object: Value = .{ .raw = 0 },
     // The pathname designator a native `FileError` was about.
     error_pathname: Value = .{ .raw = 0 },
+    // A native failure's report, as a format control followed by its
+    // arguments. The innermost raise site that has one records it.
+    error_report: Value = .{ .raw = 0 },
+    // The function an arithmetic failure came from, and its arguments.
+    error_operation: Value = .{ .raw = 0 },
+    error_operands: Value = .{ .raw = 0 },
     // Set while the condition standing for a native failure is being
     // built, so a failure in building it is not offered in turn.
     building_failure_condition: bool = false,
@@ -458,6 +464,119 @@ pub const Evaluator = struct {
         _ = p;
         _ = args;
         return Error.ProgramError;
+    }
+
+    /// Record the report of the failure being raised, unless a call
+    /// nearer the failure recorded one or the failure carries a condition.
+    pub fn noteReport(self: *Evaluator, control: []const u8, arguments: []const Value) void {
+        if (self.error_report.raw != 0 or self.error_condition.raw != 0) return;
+        self.error_report = self.reportList(control, arguments) catch return;
+    }
+
+    fn reportList(self: *Evaluator, control: []const u8, arguments: []const Value) Error!Value {
+        var held = self.heap.protect();
+        defer held.close();
+        try held.push(try self.heap.allocString(control));
+        for (arguments) |argument| try held.push(argument);
+        return self.heap.list(held.items());
+    }
+
+    /// What a call that failed records about the failure: the operation
+    /// and operands of an arithmetic error, and a report naming the
+    /// function for a failure no nearer call described.
+    pub fn noteCallFailure(self: *Evaluator, failure: Error, fn_v: Value, args: []const Value, arity: ?function.Arity) Error {
+        if (self.error_condition.raw != 0) return failure;
+        self.recordCallFailure(failure, fn_v, args, arity) catch {};
+        return failure;
+    }
+
+    fn recordCallFailure(self: *Evaluator, failure: Error, fn_v: Value, args: []const Value, arity: ?function.Arity) Error!void {
+        const name = asFunction(fn_v).name;
+        switch (failure) {
+            Error.DivisionByZero, Error.ArithmeticError, Error.FloatingPointOverflow, Error.FloatingPointUnderflow => {
+                if (self.error_operation.raw != 0) return;
+                var held = self.heap.protect();
+                defer held.close();
+                try held.push(if (name) |n| try self.interner.intern(n) else fn_v);
+                try held.push(try self.heap.list(args));
+                self.error_operation = held.items()[0];
+                self.error_operands = held.items()[1];
+            },
+            Error.WrongArgCount => {
+                if (self.error_report.raw != 0) return;
+                var held = self.heap.protect();
+                defer held.close();
+                try held.push(try self.functionLabel(name));
+                const given = Value.fromFixnum(@intCast(args.len));
+                const a = arity orelse return self.noteReport("~A was given ~D argument~:P.", &.{ held.items()[0], given });
+                const required = Value.fromFixnum(@intCast(a.required));
+                if (a.more) {
+                    self.noteReport("~A takes at least ~D argument~:P and was given ~D.", &.{ held.items()[0], required, given });
+                } else if (a.optional == 0) {
+                    self.noteReport("~A takes ~D argument~:P and was given ~D.", &.{ held.items()[0], required, given });
+                } else {
+                    const most = Value.fromFixnum(@intCast(a.required + a.optional));
+                    self.noteReport("~A takes ~D to ~D arguments and was given ~D.", &.{ held.items()[0], required, most, given });
+                }
+            },
+            Error.ProgramError, Error.TypeError, Error.PackageError, Error.NoSuchPackage => {
+                if (self.error_report.raw != 0) return;
+                if (failure == Error.TypeError and self.error_expected.raw != 0) return;
+                var held = self.heap.protect();
+                defer held.close();
+                try held.push(try self.functionLabel(name));
+                try held.push(try self.heap.list(args));
+                self.noteReport("~A cannot be called with the arguments ~S.", held.items());
+            },
+            else => {},
+        }
+    }
+
+    /// A program error for a keyword argument `function_name` does not take.
+    pub fn unknownKeyword(self: *Evaluator, key: Value, function_name: []const u8) Error {
+        var held = self.heap.protect();
+        defer held.close();
+        held.push(key) catch return Error.ProgramError;
+        held.push(self.heap.allocString(function_name) catch return Error.ProgramError) catch return Error.ProgramError;
+        self.noteReport("~S is not a keyword argument ~A takes.", held.items());
+        return Error.ProgramError;
+    }
+
+    /// Record that `form` does not match the lambda list `params`.
+    pub fn noteMismatch(self: *Evaluator, failure: Error, form: Value, params: Value) Error {
+        switch (failure) {
+            Error.WrongArgCount, Error.ProgramError => self.noteReport("~S does not match the lambda list ~S.", &.{ form, params }),
+            else => {},
+        }
+        return failure;
+    }
+
+    fn functionLabel(self: *Evaluator, name: ?[]const u8) Error!Value {
+        return self.heap.allocString(name orelse "An anonymous function");
+    }
+
+    /// A type error for a bound outside `low` to `high`, expecting
+    /// `(integer low high)`, with `*` for a missing `high`.
+    pub fn rangeMismatch(self: *Evaluator, datum: Value, low: usize, high: ?usize) Error {
+        var held = self.heap.protect();
+        defer held.close();
+        try held.push(datum);
+        const upper = if (high) |h| Value.fromFixnum(@intCast(h)) else try self.interner.intern("*");
+        self.error_expected = try self.heap.list(&.{ try self.interner.intern("INTEGER"), Value.fromFixnum(@intCast(low)), upper });
+        self.error_datum = held.items()[0];
+        return Error.TypeError;
+    }
+
+    /// A type error for an index that is not below `bound`, expecting
+    /// `(integer 0 (bound))`.
+    pub fn indexMismatch(self: *Evaluator, index: Value, bound: usize) Error {
+        var held = self.heap.protect();
+        defer held.close();
+        try held.push(index);
+        try held.push(try self.heap.list(&.{Value.fromFixnum(@intCast(bound))}));
+        self.error_expected = try self.heap.list(&.{ try self.interner.intern("INTEGER"), Value.fromFixnum(0), held.items()[1] });
+        self.error_datum = held.items()[0];
+        return Error.TypeError;
     }
 
     /// Record what a native rejected and the type it wanted, so the
@@ -1004,7 +1123,8 @@ pub const Evaluator = struct {
             // Natives are single-valued unless flagged; multiple-value
             // producers are special forms or pass-through natives.
             .native => {
-                const result = try f.payload.native(@ptrCast(self), args);
+                const result = f.payload.native(@ptrCast(self), args) catch |failure|
+                    return self.noteCallFailure(failure, fn_v, args, null);
                 if (f.preserves_values) return result;
                 return self.set1(result);
             },
@@ -1074,9 +1194,11 @@ pub const Evaluator = struct {
                 // destructures the form's cdr; &whole sees the whole form
                 // and &environment binds env.
                 if (cur_args.len != 2) return Error.WrongArgCount;
-                try lambda_list.bindMacro(self, cur.params, cur_args[0], cur_args[1], frame.?, cur.body);
+                lambda_list.bindMacro(self, cur.params, cur_args[0], cur_args[1], frame.?, cur.body) catch |failure|
+                    return self.noteMismatch(failure, cur_args[0], cur.params);
             } else {
-                try lambda_list.bindInto(self, cur.params, cur_args, frame.?, cur.body);
+                lambda_list.bindInto(self, cur.params, cur_args, frame.?, cur.body) catch |failure|
+                    return self.noteCallFailure(failure, self.call_frames.items[frame_index].function, cur_args, lambda_list.arity(cur.params));
             }
 
             if (!cur.body.isCons()) return self.set1(value.NIL);

@@ -439,6 +439,16 @@ fn elementOf(ev: *Evaluator, v: Value) Error!Element {
 fn formatOf(ev: *Evaluator, v: Value) Error!heap.ExternalFormat {
     if (try keywordIs(ev, v, "UTF-8") or try keywordIs(ev, v, "DEFAULT")) return .utf8;
     if (try keywordIs(ev, v, "LATIN-1")) return .latin1;
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(v);
+    ev.error_expected = try ev.heap.list(&.{
+        try ev.interner.intern("MEMBER"),
+        try ev.interner.internKeyword("UTF-8"),
+        try ev.interner.internKeyword("LATIN-1"),
+        try ev.interner.internKeyword("DEFAULT"),
+    });
+    ev.error_datum = held.items()[0];
     return Error.TypeError;
 }
 

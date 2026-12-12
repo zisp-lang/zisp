@@ -293,7 +293,13 @@ fn loadFile(ev: *Evaluator, path: []const u8, truename: []const u8, print: bool)
     const saved_package = ev.interner.currentPackage();
     defer ev.interner.setCurrentPackage(saved_package);
 
-    if (compiler.fasl.isBinary(source)) return compiler.fasl.load(ev, source);
+    if (compiler.fasl.isBinary(source)) return compiler.fasl.load(ev, source) catch |failure| switch (failure) {
+        Error.FaslVersion, Error.FileError => {
+            if (ev.error_pathname.raw == 0) ev.error_pathname = try pathnames.parsed(ev, path);
+            return failure;
+        },
+        else => return failure,
+    };
 
     // What `compile-file` wrote as text is compiled as it is loaded.
     const mark = ev.dynamicMark();

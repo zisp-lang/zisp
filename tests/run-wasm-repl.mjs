@@ -24,7 +24,7 @@ const checks = zisp.evaluate(`
       (js:call "JSON.parse" "{\\"a\\": [1, {\\"b\\": null}]}")
       (js:call "Number.parseInt" "12345678901234567890"))
 (handler-case (js:call "not.there") (error () :signaled))
-(handler-case (js:call "Math.max" 'symbol) (type-error () :signaled))
+(handler-case (js:call "Math.max" 'symbol) (type-error (e) (princ-to-string e)))
 (js:call "console.log" "after a failed call")`);
 console.log = consoleLog;
 
@@ -45,7 +45,8 @@ expect("checks evaluated", checks.ok, true);
 expect("conversions", checks.output.split("\n")[0],
   '(9 "a" #(1 2.5d0 "x" T :FALSE NIL) (("a" . #(1 (("b"))))) 1.2345678901234567d19)');
 expect("missing function", checks.output.split("\n")[1], ":SIGNALED");
-expect("unconvertible argument", checks.output.split("\n")[2], ":SIGNALED");
+expect("unconvertible argument", checks.output.split("\n")[2],
+  '"SYMBOL is not of type (OR BOOLEAN (EQL :FALSE) CHARACTER STRING REAL LIST VECTOR)."');
 expect("log after a failed call", logged[2], "after a failed call");
 
 if (failures.length > 0) {

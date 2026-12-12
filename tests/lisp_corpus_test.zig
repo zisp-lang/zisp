@@ -199,6 +199,11 @@ test "return-from and go reach only a block or tag written around them" {
     try testing.expectEqual(@as(u32, 8), checked);
 }
 
+test "conditions for failures inside the implementation report what failed" {
+    const checked = try runCorpus("condition-reports", @embedFile("lisp/condition-reports.lisp"));
+    try testing.expectEqual(@as(u32, 35), checked);
+}
+
 test "do, dolist, dotimes and psetq corpus" {
     const checked = try runCorpus("iteration", @embedFile("lisp/iteration-corpus.lisp"));
     try testing.expectEqual(@as(u32, 21), checked);

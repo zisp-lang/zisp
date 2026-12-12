@@ -61,12 +61,29 @@ anything else names a function of the condition and a stream."
 
 ;;; --- the root, then the standard hierarchy ---
 
-(defclass condition (t) () (:metaclass condition-class))
+;; A condition standing for a native failure carries the report its
+;; raise site recorded, as a format control followed by its arguments.
+(defclass condition (t)
+  ((%report :initarg %report :initform nil))
+  (:metaclass condition-class))
+
+(defun %write-native-report (condition stream)
+  "Write the report a native failure recorded for CONDITION, returning
+whether there was one."
+  (let ((report (slot-value condition '%report)))
+    (when report
+      (apply #'format stream report)
+      t)))
+
+(defun %slot-or-nil (condition slot)
+  "What a report shows for SLOT of CONDITION, nil while it is unbound."
+  (and (slot-boundp condition slot) (slot-value condition slot)))
 
 (defmethod print-object ((condition condition) stream)
-  (write-string "#<" stream)
-  (prin1 (class-name (class-of condition)) stream)
-  (write-string ">" stream)
+  (unless (and (not *print-escape*) (%write-native-report condition stream))
+    (write-string "#<" stream)
+    (prin1 (class-name (class-of condition)) stream)
+    (write-string ">" stream))
   condition)
 
 (define-condition serious-condition (condition) ())
@@ -101,18 +118,34 @@ anything else names a function of the condition and a stream."
                  (format stream "~S is not of type ~S."
                          (type-error-datum condition)
                          (type-error-expected-type condition))
-                 (format stream "An argument is not of the type the function needs.")))))
+                 (unless (%write-native-report condition stream)
+                   (format stream "An argument is not of the type the function needs."))))))
 
 (define-condition simple-type-error (simple-condition type-error) ())
 
 (define-condition program-error (error) ())
 (define-condition control-error (error) ())
 
+(defun %arithmetic-error-description (condition)
+  (typecase condition
+    (division-by-zero "Division by zero")
+    (floating-point-overflow "Floating-point overflow")
+    (floating-point-underflow "Floating-point underflow")
+    (floating-point-inexact "Inexact floating-point result")
+    (floating-point-invalid-operation "Invalid floating-point operation")
+    (t "Arithmetic error")))
+
 (define-condition arithmetic-error (error)
   ((operation :initarg :operation :initform nil
               :reader arithmetic-error-operation)
    (operands :initarg :operands :initform nil
-             :reader arithmetic-error-operands)))
+             :reader arithmetic-error-operands))
+  (:report (lambda (condition stream)
+             (let ((operation (arithmetic-error-operation condition)))
+               (format stream "~A~:[~; in ~S~]."
+                       (%arithmetic-error-description condition)
+                       operation
+                       (cons operation (arithmetic-error-operands condition)))))))
 
 (define-condition division-by-zero (arithmetic-error) ())
 (define-condition floating-point-overflow (arithmetic-error) ())
@@ -136,15 +169,27 @@ anything else names a function of the condition and a stream."
                      (cell-error-name condition)))))
 
 (define-condition unbound-slot (cell-error)
-  ((instance :initarg :instance :reader unbound-slot-instance)))
+  ((instance :initarg :instance :reader unbound-slot-instance))
+  (:report (lambda (condition stream)
+             (format stream "The slot ~S is unbound in ~S."
+                     (%slot-or-nil condition 'name)
+                     (%slot-or-nil condition 'instance)))))
 
 (define-condition package-error (error)
-  ((package :initarg :package :reader package-error-package)))
+  ((package :initarg :package :reader package-error-package))
+  (:report (lambda (condition stream)
+             (unless (%write-native-report condition stream)
+               (format stream "Package error on ~S." (%slot-or-nil condition 'package))))))
 
 (define-condition stream-error (error)
-  ((stream :initarg :stream :reader stream-error-stream)))
+  ((stream :initarg :stream :reader stream-error-stream))
+  (:report (lambda (condition stream)
+             (unless (%write-native-report condition stream)
+               (format stream "Error on the stream ~S." (%slot-or-nil condition 'stream))))))
 
-(define-condition end-of-file (stream-error) ())
+(define-condition end-of-file (stream-error) ()
+  (:report (lambda (condition stream)
+             (format stream "End of file on the stream ~S." (%slot-or-nil condition 'stream)))))
 
 (define-condition file-error (error)
   ((pathname :initarg :pathname :reader file-error-pathname))
@@ -159,7 +204,9 @@ anything else names a function of the condition and a stream."
 (define-condition reader-error (parse-error stream-error) ())
 
 (define-condition print-not-readable (error)
-  ((object :initarg :object :reader print-not-readable-object)))
+  ((object :initarg :object :reader print-not-readable-object))
+  (:report (lambda (condition stream)
+             (format stream "~S cannot be printed readably." (%slot-or-nil condition 'object)))))
 
 ;;; --- making one ---
 
@@ -181,8 +228,6 @@ where none is, the first condition class TYPE names."
                        ((consp spec) (some #'first-named (cdr spec)))
                        (t nil))))
         (first-named type))))
-
-(define-condition %simple-program-error (simple-condition program-error) ())
 
 ;;; --- restarts ---
 
@@ -429,18 +474,24 @@ or `warn`, the restarts are associated with the condition it signals."
   "The slots a condition standing for a native failure can be given. What
 the failure was about is known for the cell errors, for a type error
 whose raise site recorded its datum and the type it wanted, for a stream
-error the stream it was reading, for print-not-readable the object, and
-for a file error the pathname."
-  (cond ((subtypep type 'cell-error) (list :name (%last-error-symbol)))
-        ((subtypep type 'type-error)
-         (let ((mismatch (%last-type-mismatch)))
-           (list :datum (car mismatch) :expected-type (cadr mismatch))))
-        ((subtypep type 'stream-error) (list :stream (%last-error-stream)))
-        ((subtypep type 'print-not-readable) (list :object (%last-error-object)))
-        ((subtypep type 'file-error) (list :pathname (%last-error-pathname)))
-        ((subtypep type 'simple-condition)
-         (list :format-control "~A" :format-arguments (list caught)))
-        (t nil)))
+error the stream it was reading, for print-not-readable the object, for
+a file error the pathname, and for an arithmetic error the call. Any
+failure can carry the report its raise site recorded."
+  (append
+   (list '%report (%last-error-report))
+   (cond ((subtypep type 'cell-error) (list :name (%last-error-symbol)))
+         ((subtypep type 'type-error)
+          (let ((mismatch (%last-type-mismatch)))
+            (list :datum (car mismatch) :expected-type (cadr mismatch))))
+         ((subtypep type 'stream-error) (list :stream (%last-error-stream)))
+         ((subtypep type 'print-not-readable) (list :object (%last-error-object)))
+         ((subtypep type 'file-error) (list :pathname (%last-error-pathname)))
+         ((subtypep type 'arithmetic-error)
+          (let ((call (%last-arithmetic-operation)))
+            (list :operation (car call) :operands (cdr call))))
+         ((subtypep type 'simple-condition)
+          (list :format-control "~A" :format-arguments (list caught)))
+         (t nil))))
 
 (defun %coerce-caught (caught)
   "What a catcher hands a handler: the condition an `error` carried, or

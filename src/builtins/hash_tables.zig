@@ -81,11 +81,28 @@ fn testName(kind: HashTest) []const u8 {
 
 /// A `:test` argument may be the symbol or the function it names.
 fn testFromArgument(ev: *Evaluator, given: Value) Error!HashTest {
-    if (function.isFunction(given)) {
-        const name = function.asFunction(given).name orelse return Error.TypeError;
-        return testFromDesignator(ev.interner.lookup(name) orelse return Error.TypeError);
-    }
-    return testFromDesignator(given);
+    const designator = if (function.isFunction(given))
+        if (function.asFunction(given).name) |name| ev.interner.lookup(name) orelse given else given
+    else
+        given;
+    return testFromDesignator(designator) catch testMismatch(ev, given);
+}
+
+/// A type error for a hash table test that is not one of the four
+/// standard ones.
+fn testMismatch(ev: *Evaluator, given: Value) Error {
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(given);
+    ev.error_expected = try ev.heap.list(&.{
+        try ev.interner.intern("MEMBER"),
+        try ev.interner.intern("EQ"),
+        try ev.interner.intern("EQL"),
+        try ev.interner.intern("EQUAL"),
+        try ev.interner.intern("EQUALP"),
+    });
+    ev.error_datum = held.items()[0];
+    return Error.TypeError;
 }
 
 fn makeHashTableFn(p: *anyopaque, args: []const Value) Error!Value {
@@ -103,15 +120,15 @@ fn makeHashTableFn(p: *anyopaque, args: []const Value) Error!Value {
         if (try keywordIs(ev, args[i], "TEST")) {
             hash_test = try testFromArgument(ev, given);
         } else if (try keywordIs(ev, args[i], "SIZE")) {
-            if (!given.isFixnum() or given.toFixnum() < 0) return Error.TypeError;
+            if (!given.isFixnum() or given.toFixnum() < 0) return ev.rangeMismatch(given, 0, null);
             size = @intCast(given.toFixnum());
         } else if (try keywordIs(ev, args[i], "REHASH-SIZE")) {
-            if (!equality.isNumber(given)) return Error.TypeError;
+            if (!equality.isNumber(given)) return ev.typeMismatch(given, "REAL");
             rehash_size = given;
         } else if (try keywordIs(ev, args[i], "REHASH-THRESHOLD")) {
-            if (!equality.isNumber(given)) return Error.TypeError;
+            if (!equality.isNumber(given)) return ev.typeMismatch(given, "REAL");
             rehash_threshold = given;
-        } else return Error.ProgramError;
+        } else return ev.unknownKeyword(args[i], "MAKE-HASH-TABLE");
     }
     return ev.heap.allocHashTableWith(hash_test, size, rehash_size, rehash_threshold);
 }

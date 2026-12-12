@@ -897,7 +897,7 @@ first."
 ;;; --- congruence ---
 
 (defun %program-error (control &rest arguments)
-  (error '%simple-program-error :format-control control :format-arguments arguments))
+  (error 'program-error '%report (cons control arguments)))
 
 (defun %check-congruent (gf method)
   "CLHS 7.6.4: METHOD's lambda list has to agree with GF's."

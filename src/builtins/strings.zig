@@ -3,6 +3,7 @@
 //! are rejected by the reader and by `(setf char)`; wider strings arrive
 //! with specialized array element types.
 
+const sequences = @import("sequences.zig");
 const std = @import("std");
 const value = @import("../runtime/value.zig");
 const heap = @import("../runtime/heap.zig");
@@ -189,28 +190,20 @@ const Bounds = struct {
     fn parse(ev: *Evaluator, a_all: []const u32, b_all: []const u32, opts: []const Value) Error!Bounds {
         var given: [4]?Value = undefined;
         try keywordValues(ev, opts, &.{ "START1", "END1", "START2", "END2" }, &given);
-        const start1 = try boundOr(given[0], a_all.len, 0);
-        const end1 = try boundOr(given[1], a_all.len, a_all.len);
-        const start2 = try boundOr(given[2], b_all.len, 0);
-        const end2 = try boundOr(given[3], b_all.len, b_all.len);
-        if (start1 > end1 or start2 > end2) return Error.TypeError;
+        const start1 = try boundOr(ev, given[0], a_all.len, 0);
+        const end1 = try boundOr(ev, given[1], a_all.len, a_all.len);
+        const start2 = try boundOr(ev, given[2], b_all.len, 0);
+        const end2 = try boundOr(ev, given[3], b_all.len, b_all.len);
+        try sequences.checkedRegion(ev, start1, end1, a_all.len);
+        try sequences.checkedRegion(ev, start2, end2, b_all.len);
         return .{ .a = a_all[start1..end1], .b = b_all[start2..end2], .a_offset = start1 };
     }
 };
 
 /// A bounding index given as `v`, or `default` when it is absent or NIL.
-fn boundOr(v: ?Value, limit: usize, default: usize) Error!usize {
+fn boundOr(ev: *Evaluator, v: ?Value, limit: usize, default: usize) Error!usize {
     const given = v orelse return default;
-    return (try boundValue(given, limit)) orelse default;
-}
-
-/// NIL means "leave the default"; anything else must be an index in range.
-fn boundValue(v: Value, limit: usize) Error!?usize {
-    if (v.equalsRaw(value.NIL)) return null;
-    if (!v.isFixnum() or v.toFixnum() < 0) return Error.TypeError;
-    const n: usize = @intCast(v.toFixnum());
-    if (n > limit) return Error.TypeError;
-    return n;
+    return (try sequences.boundValue(ev, given, limit)) orelse default;
 }
 
 /// Both operands of a string comparison, resolved through their
@@ -283,8 +276,8 @@ const Region = struct {
     fn parse(ev: *Evaluator, len: usize, opts: []const Value) Error!Region {
         var given: [2]?Value = undefined;
         try keywordValues(ev, opts, &.{ "START", "END" }, &given);
-        const region = Region{ .start = try boundOr(given[0], len, 0), .end = try boundOr(given[1], len, len) };
-        if (region.start > region.end) return Error.TypeError;
+        const region = Region{ .start = try boundOr(ev, given[0], len, 0), .end = try boundOr(ev, given[1], len, len) };
+        try sequences.checkedRegion(ev, region.start, region.end, len);
         return region;
     }
 };

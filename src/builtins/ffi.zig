@@ -208,7 +208,7 @@ fn foreignCallFn(p: *anyopaque, args: []const Value) Error!Value {
         }
         if (t == .void) return Error.TypeError;
         if (integer_count == INTEGER_ARGS) return Error.WrongArgCount;
-        integers[integer_count] = try integerArgument(t, arg, &copies[integer_count]);
+        integers[integer_count] = try integerArgument(ev, t, arg, &copies[integer_count]);
         integer_count += 1;
     }
     if (!values.equalsRaw(value.NIL)) return Error.WrongArgCount;
@@ -328,10 +328,10 @@ fn runCallback(comptime R: type, ev: *Evaluator, slot: usize, integers: *const [
     if (result_type == .string) return Error.TypeError;
     var unused: ?[*:0]u8 = null;
     if (heap.isString(result)) return Error.TypeError;
-    return integerArgument(result_type, result, &unused);
+    return integerArgument(ev, result_type, result, &unused);
 }
 
-fn integerArgument(t: CType, arg: Value, copy: *?[*:0]u8) Error!u64 {
+fn integerArgument(ev: *Evaluator, t: CType, arg: Value, copy: *?[*:0]u8) Error!u64 {
     if ((t == .pointer or t == .string) and heap.isString(arg)) {
         const text = try foreignString(arg);
         copy.* = text;
@@ -340,8 +340,20 @@ fn integerArgument(t: CType, arg: Value, copy: *?[*:0]u8) Error!u64 {
     if (t == .pointer or t == .string) return try addressOf(arg);
     const n: i128 = if ((t == .char or t == .unsigned_char) and arg.isChar()) arg.toChar() else try integerOf(arg);
     const range = t.bounds().?;
-    if (n < range.lo or n > range.hi) return Error.TypeError;
+    if (n < range.lo or n > range.hi) return rangeMismatch(ev, arg, range.lo, range.hi);
     return @truncate(@as(u128, @bitCast(n)));
+}
+
+/// A type error for `datum`, expecting the integers from `lo` to `hi`.
+fn rangeMismatch(ev: *Evaluator, datum: Value, lo: i128, hi: i128) Error {
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(datum);
+    try held.push(try integerValue(ev, lo));
+    try held.push(try integerValue(ev, hi));
+    ev.error_expected = try ev.heap.list(&.{ try ev.interner.intern("INTEGER"), held.items()[1], held.items()[2] });
+    ev.error_datum = held.items()[0];
+    return Error.TypeError;
 }
 
 /// What a C function's integer result register holds, as the Lisp value
@@ -413,7 +425,7 @@ fn memRefFn(p: *anyopaque, args: []const Value) Error!Value {
 /// `(%mem-set address type value)`: store `value` as a `type` at
 /// `address`.
 fn memSetFn(p: *anyopaque, args: []const Value) Error!Value {
-    _ = p;
+    const ev = evaluator(p);
     if (args.len != 3) return Error.WrongArgCount;
     const address = try addressOf(args[0]);
     if (address == 0) return Error.TypeError;
@@ -427,7 +439,7 @@ fn memSetFn(p: *anyopaque, args: []const Value) Error!Value {
         inline else => |t| {
             if (heap.isString(new)) return Error.TypeError;
             var unused: ?[*:0]u8 = null;
-            const bits = try integerArgument(t, new, &unused);
+            const bits = try integerArgument(ev, t, new, &unused);
             @as(*align(1) Pointee(t), @ptrFromInt(address)).* = @bitCast(@as(@Int(.unsigned, @bitSizeOf(Pointee(t))), @truncate(bits)));
         },
     }

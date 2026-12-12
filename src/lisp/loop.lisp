@@ -40,7 +40,7 @@
        t))
 
 (defun %loop-error (control &rest arguments)
-  (error '%simple-program-error :format-control control :format-arguments arguments))
+  (error 'program-error '%report (cons control arguments)))
 
 (defun %loop-peek () (car *%loop-tokens*))
 

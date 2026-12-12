@@ -4,6 +4,7 @@ const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
 const eval_mod = @import("eval.zig");
 const env_mod = @import("env.zig");
+const function = @import("function.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -45,6 +46,29 @@ fn markerSection(name: []const u8, macro: bool) ?Section {
     if (std.mem.eql(u8, name, "&KEY")) return .key;
     if (std.mem.eql(u8, name, "&AUX")) return .aux;
     return null;
+}
+
+/// How many arguments an ordinary lambda list takes.
+pub fn arity(params: Value) function.Arity {
+    var counted: function.Arity = .{ .required = 0, .optional = 0, .more = false };
+    var section: Section = .required;
+    var rest = params;
+    while (rest.isCons()) : (rest = heap.cdr(rest)) {
+        const item = heap.car(rest);
+        if (item.isSymbol()) {
+            if (markerSection(symbol_mod.symbol(item).name, false)) |marked| {
+                section = marked;
+                if (marked == .rest or marked == .key) counted.more = true;
+                continue;
+            }
+        }
+        switch (section) {
+            .required => counted.required += 1,
+            .optional => counted.optional += 1,
+            else => {},
+        }
+    }
+    return counted;
 }
 
 fn keywordOf(ev: *Evaluator, name_sym: Value) Error!Value {

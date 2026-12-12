@@ -139,7 +139,7 @@ pub const VM = struct {
 
     fn pushFrame(self: *VM, ev: *Evaluator, fn_v: Value, base: usize, argc: usize, want: Want, form: Value) Error!void {
         const code = function.asFunction(fn_v).payload.compiled.code;
-        if (argc < code.required and code.check_args) return Error.WrongArgCount;
+        if (argc < code.required and code.check_args) return wrongCount(ev, fn_v, code, self.stack[base .. base + argc]);
         const positional = code.positional();
         var extra: usize = 0;
         var passed = argc;
@@ -147,7 +147,7 @@ pub const VM = struct {
             if (code.takes_extra) {
                 extra = argc - positional;
             } else if (code.check_args) {
-                return Error.WrongArgCount;
+                return wrongCount(ev, fn_v, code, self.stack[base .. base + argc]);
             } else {
                 // Compiled with no safety, the arguments past the last
                 // parameter are dropped.
@@ -352,6 +352,14 @@ pub const VM = struct {
         const sym = self.fallbacks[@backingInt(which)];
         const callee = symbol_mod.symbol(sym).function_cell;
         return ev.callFunction(callee, args);
+    }
+
+    fn wrongCount(ev: *Evaluator, fn_v: Value, code: *const bytecode.Code, args: []const Value) Error {
+        return ev.noteCallFailure(Error.WrongArgCount, fn_v, args, .{
+            .required = code.required,
+            .optional = code.optional,
+            .more = code.takes_extra,
+        });
     }
 
     fn boolean(b: bool) Value {
@@ -982,7 +990,9 @@ pub const VM = struct {
                 },
                 .native => {
                     run.vm.sp = run.sp;
-                    const result = try f.payload.native(@ptrCast(run.ev), run.stack[run.sp - argc .. run.sp]);
+                    const passed = run.stack[run.sp - argc .. run.sp];
+                    const result = f.payload.native(@ptrCast(run.ev), passed) catch |failure|
+                        return run.ev.noteCallFailure(failure, callee, passed, null);
                     run.sp -= argc;
                     if (mode == .single) {
                         run.stack[run.sp] = result;
@@ -1294,8 +1304,20 @@ pub const VM = struct {
         const allow = run.r.words[run.pc] == 1;
         run.pc += 1;
         const fr = run.vm.frames.items[run.fi];
-        try checkKeys(run.ev, run.stack[fr.extra_start .. fr.extra_start + fr.extra_count], run.r.consts[a], allow);
+        checkKeys(run.ev, run.stack[fr.extra_start .. fr.extra_start + fr.extra_count], run.r.consts[a], allow) catch |failure|
+            return keysFailure(run, fr, failure);
         return .next;
+    }
+
+    /// Record what a call whose keyword arguments were rejected was
+    /// given: its positional arguments, then the rest.
+    fn keysFailure(run: *Run, fr: Frame, failure: Error) Error {
+        var given: std.ArrayList(Value) = .empty;
+        defer given.deinit(run.ev.allocator);
+        const positional = @min(fr.argc, fr.code.positional());
+        given.appendSlice(run.ev.allocator, run.stack[fr.base .. fr.base + positional]) catch return failure;
+        given.appendSlice(run.ev.allocator, run.stack[fr.extra_start .. fr.extra_start + fr.extra_count]) catch return failure;
+        return run.ev.noteCallFailure(failure, fr.function, given.items, null);
     }
 
     inline fn opKeyArg(run: *Run, w: u32) Error!Flow {
@@ -1319,7 +1341,10 @@ pub const VM = struct {
     inline fn opPopList(run: *Run, w: u32) Error!Flow {
         const a: u32 = w >> 8;
         const list = run.stack[run.r.base + a];
-        if (!list.isCons()) return Error.WrongArgCount;
+        if (!list.isCons()) {
+            run.ev.noteReport("The list being destructured is shorter than its lambda list.", &.{});
+            return Error.WrongArgCount;
+        }
         run.stack[run.sp] = heap.car(list);
         run.sp += 1;
         run.stack[run.r.base + a] = heap.cdr(list);
@@ -1336,7 +1361,11 @@ pub const VM = struct {
 
     inline fn opCheckEnd(run: *Run, w: u32) Error!Flow {
         const a: u32 = w >> 8;
-        if (!run.stack[run.r.base + a].equalsRaw(value.NIL)) return Error.WrongArgCount;
+        const left = run.stack[run.r.base + a];
+        if (!left.equalsRaw(value.NIL)) {
+            run.ev.noteReport("The list being destructured is longer than its lambda list, leaving ~S.", &.{left});
+            return Error.WrongArgCount;
+        }
         return .next;
     }
 
