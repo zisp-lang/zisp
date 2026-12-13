@@ -56,7 +56,10 @@ globalThis.loadZisp = function loadZisp(wasmBytes) {
       const [pointer, length] = writeText(text);
       const status = zisp.zisp_eval(pointer, length);
       zisp.zisp_free(pointer, length);
-      return { ok: status === 0, output: readText(zisp.zisp_output_ptr(), zisp.zisp_output_len()) };
+      return {
+        ok: status === 0,
+        output: readText(zisp.zisp_output_ptr(), zisp.zisp_output_len()),
+      };
     },
   };
 };
