@@ -318,6 +318,13 @@ fn magnitudeApprox(n: Const) struct { value: f64, exponent: i32 } {
     };
 }
 
+/// The natural log of `|n|` for a nonzero integer of any size.
+pub fn logMagnitude(n: Value) f64 {
+    var scratch = Scratch{};
+    const approx = magnitudeApprox(scratch.view(n));
+    return @log(approx.value) + @as(f64, @floatFromInt(approx.exponent)) * std.math.ln2;
+}
+
 /// The rational `num/den` (`den` positive) as the nearest float of type
 /// `T`, ties to even, through subnormals. Converting to `f64` first and
 /// then to `f32` would round twice.

@@ -8,6 +8,7 @@
 //! maps to several. Characters outside those blocks are left alone.
 
 const std = @import("std");
+const unicode_letters = @import("unicode_letters.zig");
 
 pub const CODE_LIMIT: u21 = 0x110000;
 
@@ -68,13 +69,6 @@ pub fn nameForCode(code: u21) ?[]const u8 {
 
 // --- case mapping ---
 
-/// True for the Latin-1 letters, which are the accented range with the
-/// two multiplication and division signs punched out.
-fn isLatin1Letter(c: u21) bool {
-    if (c == 0xAA or c == 0xB5 or c == 0xBA) return true;
-    return c >= 0xC0 and c <= 0xFF and c != 0xD7 and c != 0xF7;
-}
-
 /// Characters whose simple mapping no range rule describes. The two
 /// directions are listed separately because several of these are not
 /// symmetric: two Greek sigmas share one capital, and dotted capital I
@@ -82,6 +76,12 @@ fn isLatin1Letter(c: u21) bool {
 const Mapping = struct { from: u21, to: u21 };
 
 const UPPERCASE_OF = [_]Mapping{
+    // The digraphs DZ with caron, LJ, NJ and DZ. Each also has a titlecase
+    // form, which is neither upper nor lower here.
+    .{ .from = 0x1C6, .to = 0x1C4 },
+    .{ .from = 0x1C9, .to = 0x1C7 },
+    .{ .from = 0x1CC, .to = 0x1CA },
+    .{ .from = 0x1F3, .to = 0x1F1 },
     // Small y with diaeresis: the one Latin-1 letter whose uppercase lies
     // outside the block.
     .{ .from = 0xFF, .to = 0x178 },
@@ -103,6 +103,10 @@ const UPPERCASE_OF = [_]Mapping{
 };
 
 const LOWERCASE_OF = [_]Mapping{
+    .{ .from = 0x1C4, .to = 0x1C6 },
+    .{ .from = 0x1C7, .to = 0x1C9 },
+    .{ .from = 0x1CA, .to = 0x1CC },
+    .{ .from = 0x1F1, .to = 0x1F3 },
     .{ .from = 0x178, .to = 0xFF },
     // Dotted capital I lowercases to plain i here. Turkish maps it to
     // dotless i instead, and the full mapping keeps the dot as a
@@ -163,17 +167,27 @@ pub fn downcase(c: u21) u21 {
         if (pair.to == c) return pair.from;
         return c;
     }
-    if (c >= 0x391 and c <= 0x3A9) return c + 0x20;
+    // U+03A2 is unassigned, so it has no lowercase.
+    if (c >= 0x391 and c <= 0x3A9 and c != 0x3A2) return c + 0x20;
     if (c >= 0x410 and c <= 0x42F) return c + 0x20;
     if (c >= 0x400 and c <= 0x40F) return c + 0x50;
     return c;
 }
 
+/// A character whose Unicode general category is a letter.
 pub fn isAlpha(c: u21) bool {
     if (c < 128) return std.ascii.isAlphabetic(@intCast(c));
-    if (isLatin1Letter(c)) return true;
-    // A character the case tables know about is a letter by construction.
-    if (upcase(c) != c or downcase(c) != c) return true;
+    var low: usize = 0;
+    var high: usize = unicode_letters.LETTERS.len;
+    while (low < high) {
+        const middle = (low + high) / 2;
+        const range = unicode_letters.LETTERS[middle];
+        if (c < range.first) {
+            high = middle;
+        } else if (c > range.last) {
+            low = middle + 1;
+        } else return true;
+    }
     return false;
 }
 

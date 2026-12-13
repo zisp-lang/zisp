@@ -70,6 +70,16 @@ test "--load of a missing file reports a file error naming the file" {
     try testing.expectEqual(@as(u8, 1), outcome.code);
 }
 
+test "a random state seeded with t draws differently in each process" {
+    const script = "\"$0\" -q --batch --eval '(princ (random 1000000000 (make-random-state t)))'";
+    const first = try run(script);
+    defer first.deinit();
+    const second = try run(script);
+    defer second.deinit();
+    try testing.expect(first.stdout.len > 0);
+    try testing.expect(!std.mem.eql(u8, first.stdout, second.stdout));
+}
+
 test "the REPL exits with the code quit was given" {
     const outcome = try run("printf '(quit 3)\\n' | \"$0\"");
     defer outcome.deinit();

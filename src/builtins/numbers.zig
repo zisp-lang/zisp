@@ -359,7 +359,9 @@ fn divideFloat(ev: *Evaluator, comptime T: type, args: []const Value) Error!Valu
     const divisors = if (args.len == 1) args else args[1..];
     for (divisors) |a| {
         const divisor = try toFloat(ev, T, a);
-        if (divisor == 0) return Error.DivisionByZero;
+        if (divisor == 0) {
+            return if (acc == 0 or std.math.isNan(acc)) Error.FloatingPointInvalidOperation else Error.DivisionByZero;
+        }
         const before = acc;
         acc /= divisor;
         if (acc == 0 and before != 0) return Error.FloatingPointUnderflow;
@@ -1231,9 +1233,16 @@ fn logFn(p: *anyopaque, args: []const Value) Error!Value {
 }
 
 fn logOf(ev: *Evaluator, format: Contagion, v: Value) Error!Value {
+    if (bignum.isRational(v)) {
+        const numerator = bignum.numeratorOf(v);
+        if (bignum.isZero(numerator)) return Error.DivisionByZero;
+        const magnitude = bignum.logMagnitude(numerator) - bignum.logMagnitude(bignum.denominatorOf(v));
+        if (!bignum.isNegative(numerator)) return boxReal(ev, format, magnitude);
+        return boxComplex(ev, format, .{ .re = magnitude, .im = std.math.pi });
+    }
     if (!heap.isComplex(v)) {
         const x = asF64(v);
-        if (x == 0) return Error.ArithmeticError;
+        if (x == 0) return Error.DivisionByZero;
         if (x > 0) return boxReal(ev, format, @log(x));
     }
     return boxComplex(ev, format, std.math.complex.log(try asCf64(ev, v)));
@@ -1382,7 +1391,7 @@ fn numbersEqual(ev: *Evaluator, a: Value, b: Value) Error!bool {
 
 // --- random ---
 
-/// The generator zisp starts with. A fixed seed makes a run reproducible;
+/// The generator zisp starts with. A fixed seed makes a run reproducible.
 /// `(make-random-state t)` is how to get one seeded from the system.
 const DEFAULT_RANDOM_SEED: u64 = 0x5DEE_CE66_D5DE_ECE6;
 
@@ -1462,17 +1471,23 @@ fn makeRandomStateFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len > 1) return Error.WrongArgCount;
     if (args.len == 1 and args[0].equalsRaw(value.T)) {
-        // Seeded from the current state's next draw rather than the system,
-        // so the runtime needs no entropy source. Successive calls differ
-        // because the draw advances the state they came from.
-        const current = try randomStateOf(ev, null);
-        var random = drawFrom(current);
-        const fresh = std.Random.Xoshiro256.init(random.int(u64));
-        return ev.heap.allocRandomState(fresh.s);
+        return ev.heap.allocRandomState(std.Random.Xoshiro256.init(try freshSeed(ev)).s);
     }
     const given: ?Value = if (args.len == 1 and !args[0].equalsRaw(value.NIL)) args[0] else null;
     const state = try randomStateOf(ev, given);
     return ev.heap.allocRandomState(state.state);
+}
+
+/// A seed from the system's entropy. Without an I/O interface, as in the
+/// browser build, it is the next draw of `*random-state*`.
+fn freshSeed(ev: *Evaluator) Error!u64 {
+    if (ev.io) |io| {
+        var bytes: [8]u8 = undefined;
+        io.random(&bytes);
+        return std.mem.readInt(u64, &bytes, .little);
+    }
+    var random = drawFrom(try randomStateOf(ev, null));
+    return random.int(u64);
 }
 
 /// A random state holding the four words it is given.

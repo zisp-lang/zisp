@@ -241,6 +241,31 @@ test "the classification predicates read ascii and latin-1" {
     try fx.expectNil("(both-case-p #\\1)");
 }
 
+test "a character in any Unicode letter category is alphabetic" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectT("(alpha-char-p (code-char #x1C6))");
+    try fx.expectT("(alpha-char-p (code-char #xFB01))");
+    try fx.expectT("(alpha-char-p (code-char #x4E00))");
+    try fx.expectNil("(alpha-char-p (code-char #x2200))");
+    try fx.expectNil("(lower-case-p (code-char #xFB01))");
+}
+
+test "the DZ, LJ and NJ digraphs pair their capital and small forms" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectFix("(char-code (char-upcase (code-char #x1C6)))", 0x1C4);
+    try fx.expectFix("(char-code (char-downcase (code-char #x1C7)))", 0x1C9);
+    try fx.expectFix("(char-code (char-upcase (code-char #x1CC)))", 0x1CA);
+    try fx.expectFix("(char-code (char-downcase (code-char #x1F1)))", 0x1F3);
+    try fx.expectNil("(both-case-p (code-char #x1C5))");
+    try fx.expectNil("(both-case-p (code-char #x3A2))");
+    try fx.expectT(
+        \\(equal (map 'list #'char-code (string-capitalize (coerce (list (code-char #x1C6) #\e #\m #\a #\l) 'string)))
+        \\       '(#x1C4 101 109 97 108))
+    );
+}
+
 test "graphic and standard characters" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);

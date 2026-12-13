@@ -1923,18 +1923,37 @@ fn printFixed(r: *Runner, directive: Directive, args: *Args) Error!void {
 }
 
 /// The digits of a `~F` that was given no count of places: as many as the
-/// width leaves, and never none. Where even one place overruns the width,
-/// the zero before the point goes instead.
+/// width leaves after the point, with no trailing zeros, and a zero after
+/// a bare point. The zero before the point shows only where the width has
+/// room, so `~2F` of a half prints `.5`.
 fn fitDigits(r: *Runner, x: Real, width: ?i64, sign_len: usize) Error![]const u8 {
-    const shortest = try withFraction(r, try decimalDigits(r, x, null));
-    const w = width orelse return shortest;
+    const shortest = try decimalDigits(r, x, null);
+    const w = width orelse return withFraction(r, shortest);
     const room = w - @as(i64, @intCast(sign_len));
-    const point: i64 = @intCast(std.mem.indexOfScalar(u8, shortest, '.').?);
-    const wanted = @max(room - point - 1, 0);
-    if (wanted >= @as(i64, @intCast(shortest.len)) - point - 1) return shortest;
+    return optionalZero(r, try roundedToRoom(r, x, shortest, room - 1), room);
+}
 
-    const rounded = try withFraction(r, try decimalDigits(r, x, @intCast(wanted)));
-    return trimLeadingZero(rounded, w, sign_len);
+fn roundedToRoom(r: *Runner, x: Real, shortest: []const u8, places_and_whole: i64) Error![]const u8 {
+    const point = std.mem.indexOfScalar(u8, shortest, '.').?;
+    const whole: i64 = if (std.mem.startsWith(u8, shortest, "0.")) 0 else @intCast(point);
+    const wanted = @max(places_and_whole - whole, 0);
+    if (wanted >= @as(i64, @intCast(shortest.len - point - 1))) return shortest;
+    const rounded = try decimalDigits(r, x, @intCast(wanted));
+    return std.mem.trimEnd(u8, rounded, "0");
+}
+
+fn optionalZero(r: *Runner, digits: []const u8, room: i64) Error![]const u8 {
+    const point = std.mem.indexOfScalar(u8, digits, '.').?;
+    const whole = if (std.mem.eql(u8, digits[0..point], "0")) "" else digits[0..point];
+    const fraction = if (point + 1 == digits.len) "0" else digits[point + 1 ..];
+    const left = room - @as(i64, @intCast(whole.len + 1 + fraction.len));
+
+    var text: std.ArrayList(u8) = .empty;
+    if (whole.len == 0 and left > 0) try text.append(r.allocator, '0');
+    try text.appendSlice(r.allocator, whole);
+    try text.append(r.allocator, '.');
+    try text.appendSlice(r.allocator, fraction);
+    return text.items;
 }
 
 /// The zero before the point goes when what was produced is wider than

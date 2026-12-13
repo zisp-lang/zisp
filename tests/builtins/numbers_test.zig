@@ -905,16 +905,27 @@ test "a rational argument gives a single-float and a double gives a double" {
     try fx.expectPrints("(sqrt (complex 0.0d0 2.0d0))", "#C(1.0d0 1.0d0)");
 }
 
-test "log takes an optional base and rejects zero" {
+test "log takes an optional base and signals division-by-zero for zero" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
     try fx.expectPrints("(log 100 10)", "2.0");
     try fx.expectPrints("(log 8 2)", "3.0");
-    try fx.expectErr(Error.ArithmeticError, "(log 0)");
-    try fx.expectErr(Error.ArithmeticError, "(log 0.0)");
+    try fx.expectErr(Error.DivisionByZero, "(log 0)");
+    try fx.expectErr(Error.DivisionByZero, "(log 0.0)");
+    try fx.expectErr(Error.DivisionByZero, "(log 0 10)");
     try fx.expectErr(Error.WrongArgCount, "(log)");
     try fx.expectErr(Error.WrongArgCount, "(log 1 2 3)");
     try fx.expectErr(Error.TypeError, "(log 'x)");
+}
+
+test "log of a rational too large or small for a float is still a float" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectPrints("(log (expt 10 400))", "921.03406");
+    try fx.expectPrints("(log (/ 1 (expt 10 400)))", "-921.03406");
+    try fx.expectPrints("(log (- (expt 10 400)))", "#C(921.03406 3.1415927)");
+    try fx.expectPrints("(log -1/2)", "#C(-0.6931472 3.1415927)");
+    try fx.expectPrints("(log (expt 10 400) 10)", "400.0");
 }
 
 test "atan takes one or two arguments" {
@@ -1161,6 +1172,14 @@ test "dividing a float by zero signals division-by-zero" {
     defer fx.deinit(testing.allocator);
     try fx.expectErr(Error.DivisionByZero, "(/ 1.0 0.0)");
     try fx.expectErr(Error.DivisionByZero, "(/ 0.0d0)");
+}
+
+test "dividing a float zero by zero is an invalid operation" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectErr(Error.FloatingPointInvalidOperation, "(/ 0.0 0.0)");
+    try fx.expectErr(Error.FloatingPointInvalidOperation, "(/ 0d0 0d0)");
+    try fx.expectErr(Error.FloatingPointInvalidOperation, "(/ 0 0.0)");
 }
 
 fn expectTypeError(fx: *Fixture, src: []const u8, datum: []const u8, expected: []const u8) !void {

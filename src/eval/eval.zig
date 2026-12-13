@@ -493,7 +493,7 @@ pub const Evaluator = struct {
     fn recordCallFailure(self: *Evaluator, failure: Error, fn_v: Value, args: []const Value, arity: ?function.Arity) Error!void {
         const name = asFunction(fn_v).name;
         switch (failure) {
-            Error.DivisionByZero, Error.ArithmeticError, Error.FloatingPointOverflow, Error.FloatingPointUnderflow => {
+            Error.DivisionByZero, Error.ArithmeticError, Error.FloatingPointOverflow, Error.FloatingPointUnderflow, Error.FloatingPointInvalidOperation => {
                 if (self.error_operation.raw != 0) return;
                 var held = self.heap.protect();
                 defer held.close();

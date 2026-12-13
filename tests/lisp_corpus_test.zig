@@ -201,7 +201,7 @@ test "return-from and go reach only a block or tag written around them" {
 
 test "conditions for failures inside the implementation report what failed" {
     const checked = try runCorpus("condition-reports", @embedFile("lisp/condition-reports.lisp"));
-    try testing.expectEqual(@as(u32, 35), checked);
+    try testing.expectEqual(@as(u32, 37), checked);
 }
 
 test "do, dolist, dotimes and psetq corpus" {
@@ -236,7 +236,7 @@ test "closure capture corpus" {
 
 test "format directives corpus" {
     const checked = try runCorpus("format", @embedFile("lisp/format-directives-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 48), checked);
+    try testing.expectEqual(@as(u32, 55), checked);
 }
 
 test "reader syntax corpus" {

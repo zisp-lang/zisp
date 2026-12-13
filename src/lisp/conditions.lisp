@@ -459,6 +459,7 @@ or `warn`, the restarts are associated with the condition it signals."
     (:|ArithmeticError| . arithmetic-error)
     (:|FloatingPointOverflow| . floating-point-overflow)
     (:|FloatingPointUnderflow| . floating-point-underflow)
+    (:|FloatingPointInvalidOperation| . floating-point-invalid-operation)
     (:|FileError| . file-error)
     (:|EndOfFile| . end-of-file)
     (:|ReaderError| . reader-error)

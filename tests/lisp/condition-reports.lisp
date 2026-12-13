@@ -99,3 +99,10 @@
 
 ;; A condition made by a program with no report prints as its type.
 (equal (princ-to-string (make-condition 'program-error)) "#<PROGRAM-ERROR>")
+(equal (handler-case (/ 0.0 0.0)
+         (floating-point-invalid-operation (c)
+           (list (arithmetic-error-operation c) (arithmetic-error-operands c) (princ-to-string c))))
+       '(/ (0.0 0.0) "Invalid floating-point operation in (/ 0.0 0.0)."))
+(equal (handler-case (log 0)
+         (division-by-zero (c) (princ-to-string c)))
+       "Division by zero in (LOG 0).")

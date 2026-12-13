@@ -67,3 +67,13 @@
 (string= (format nil "~,15,,0e" 2.312817657618136d264) "0.231281765761814e+265")
 (string= (format nil "~,1,,0e" 9.72754625450142d-19) "0.1e-17")
 (string= (format nil "~,2f" 2.675d0) "2.67")
+
+;; ~F with a width and no places shows as many digits as fit, a zero after
+;; a bare point, and the zero before the point only where there is room.
+(string= (format nil "~2F" 0.5) ".5")
+(string= (format nil "~2F" 0.7) ".7")
+(string= (format nil "~3F" 0.5) "0.5")
+(string= (format nil "~3F" 0.006) ".01")
+(string= (format nil "~2F" 1.5) "2.0")
+(string= (format nil "~4F" 1.5) " 1.5")
+(string= (format nil "~1F" 0.123) ".0")

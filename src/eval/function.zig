@@ -35,6 +35,7 @@ pub const NativeError = error{
     ArithmeticError,
     FloatingPointOverflow,
     FloatingPointUnderflow,
+    FloatingPointInvalidOperation,
     FileError,
     EndOfFile,
     ReaderError,
