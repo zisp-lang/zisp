@@ -195,8 +195,14 @@ pub fn runFinalizers(ev: *Evaluator) !void {
         var held = ev.protect();
         defer held.close();
         try held.push(action);
-        _ = try ev.callFunction(action, &.{});
+        _ = try ev.callFunction(try actionFunction(ev, action), &.{});
     }
+}
+
+/// A symbol is looked up when its action runs, as `funcall` would.
+fn actionFunction(ev: *Evaluator, action: Value) !Value {
+    if (!action.isSymbol()) return action;
+    return env_mod.Env.globalFunction(action) orelse ev.unbound(action, error.UnboundFunction);
 }
 
 /// The slots of every dirty card, as roots. What a tenured object refers
@@ -466,14 +472,12 @@ pub const NURSERY_VARIABLE = "*GC-NURSERY-BYTES*";
 pub fn maybeCollect(ev: *Evaluator) !void {
     applyTrigger(ev);
     if (ev.gc_requested or ev.heap.objects.collectionDue(mayMove(ev))) {
-        const before = ev.heap.objects.stats.live_bytes;
+        const before = heldBytes(ev);
         try collect(ev);
         if (verbose(ev)) {
             if (ev.out) |out| {
-                try out.print(
-                    ";; GC: {d} bytes live, {d} reclaimed\n",
-                    .{ ev.heap.objects.stats.live_bytes, before - ev.heap.objects.stats.live_bytes },
-                );
+                const after = heldBytes(ev);
+                try out.print(";; GC: {d} bytes live, {d} reclaimed\n", .{ after, before -| after });
                 ev.output_column = 0;
             }
         }
@@ -482,6 +486,13 @@ pub fn maybeCollect(ev: *Evaluator) !void {
     // what it finds, so the queue is drained here whether one ran now
     // or not.
     try runFinalizers(ev);
+}
+
+/// A free-list block too small to split stays whole, so a copy out of
+/// the nursery can take more than it held and the total can grow
+/// across a collection.
+fn heldBytes(ev: *Evaluator) usize {
+    return ev.heap.objects.stats.live_bytes + ev.heap.objects.nurseryUsed();
 }
 
 /// The value of a tuning variable, resolved the way an unqualified read

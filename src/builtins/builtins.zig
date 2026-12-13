@@ -377,11 +377,13 @@ const special_operators = [_][]const u8{
 fn specialOperatorPFn(p: *anyopaque, args: []const Value) Error!Value {
     if (args.len != 1) return Error.WrongArgCount;
     if (!args[0].isSymbol()) return evaluator(p).typeMismatch(args[0], "SYMBOL");
-    if (symbol_mod.homePackage(args[0]) == null) return value.NIL;
+    const home = symbol_mod.homePackage(args[0]) orelse return value.NIL;
+    if (std.mem.eql(u8, home.name, symbol_mod.EXT_PACKAGE_NAME)) {
+        return if (evaluator(p).lookupSpecialForm(args[0]) != null) value.T else value.NIL;
+    }
     const name = symbol_mod.name(args[0]);
     for (special_operators) |operator| {
-        if (std.mem.eql(u8, name, operator) and
-            std.mem.eql(u8, symbol_mod.homePackage(args[0]).?.name, "COMMON-LISP")) return value.T;
+        if (std.mem.eql(u8, name, operator) and std.mem.eql(u8, home.name, "COMMON-LISP")) return value.T;
     }
     return value.NIL;
 }

@@ -25,7 +25,16 @@ const checks = zisp.evaluate(`
       (js:call "Number.parseInt" "12345678901234567890"))
 (handler-case (js:call "not.there") (error () :signaled))
 (handler-case (js:call "Math.max" 'symbol) (type-error (e) (princ-to-string e)))
-(js:call "console.log" "after a failed call")`);
+(js:call "console.log" "after a failed call")
+(handler-case (car 5) (type-error (e) (princ-to-string e)))
+(defun first-of (x) (car x))
+(compile 'first-of)
+(handler-case (first-of 5) (type-error (e) (princ-to-string e)))
+(handler-case (funcall (compile nil '(lambda (x) (cdr x))) 5) (type-error (e) (princ-to-string e)))
+(handler-case (elt "abc" 5) (type-error (e) (princ-to-string e)))`);
+const unhandled = zisp.evaluate(`(+ 1 2)
+(car 5)
+(js:call "console.log" "after an unhandled error")`);
 console.log = consoleLog;
 
 const lines = demo.output.trim().split("\n");
@@ -48,11 +57,18 @@ expect("missing function", checks.output.split("\n")[1], ":SIGNALED");
 expect("unconvertible argument", checks.output.split("\n")[2],
   '"SYMBOL is not of type (OR BOOLEAN (EQL :FALSE) CHARACTER STRING REAL LIST VECTOR)."');
 expect("log after a failed call", logged[2], "after a failed call");
+expect("car of a number", checks.output.split("\n")[4], '"5 is not of type LIST."');
+expect("compiled car of a number", checks.output.split("\n")[7], '"5 is not of type LIST."');
+expect("compiled cdr of a number", checks.output.split("\n")[8], '"5 is not of type LIST."');
+expect("unhandled error is not ok", unhandled.ok, false);
+expect("unhandled error report", unhandled.output, "3\n5 is not of type LIST.\n");
+expect("text after an unhandled error is unread", logged.length, 3);
 
 if (failures.length > 0) {
   console.error(failures.join("\n"));
   console.error(demo.output);
   console.error(checks.output);
+  console.error(unhandled.output);
   exit(1);
 }
 console.log("wasm repl: every check passed");

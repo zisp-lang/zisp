@@ -849,14 +849,14 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.7.6. `read` on an echo stream does not echo, where `read-char` and `read-line` do. Acceptance: `read` echoes the characters it consumes
   - [x] 13.7.7. `(logical-pathname-translations "SYS")` signals `file-error`. Acceptance: a `SYS` host is defined
   - [x] 13.7.8. `compile-file` on a file with a literal hash table (through `#.`) writes a text fasl containing `#<heap-object ...>` that fails to load with `reader-error`. Acceptance: the fasl loads and the table has the same entries
-- [ ] 13.8. EXT and the collector
-  - [ ] 13.8.1. With `*gc-verbose*` set, a collection that ends with more live bytes than it started with prints a wrapped reclaimed figure, such as `18446744073709466584 reclaimed`, from `before - live_bytes` in `src/eval/collect.zig`. Acceptance: the figure is never negative or wrapped
-  - [ ] 13.8.2. `(ext:save-image #p"stock.zimg")` signals `type-error`. Acceptance: it takes a pathname designator
-  - [ ] 13.8.3. `(ext:finalize obj 'note-closed)` signals `type-error`. Acceptance: it takes a function designator
-  - [ ] 13.8.4. `ext:quasiquote`, `ext:unquote` and `ext:unquote-splicing` are special forms that `special-operator-p` returns NIL for. Acceptance: it returns true for each
-- [ ] 13.9. WebAssembly
-  - [ ] 13.9.1. In the wasm build `(car 5)` reports "An argument is not of the type the function needs." where the native build reports "5 is not of type LIST." Acceptance: both builds report the same message
-  - [ ] 13.9.2. An unhandled error in the browser loader's `evaluate()` enters the debugger, which reads the rest of that text as debugger input, and `ok` stays true. Acceptance: `evaluate()` returns the error's report with `ok` false and the rest of the text unread
+- [x] 13.8. EXT and the collector
+  - [x] 13.8.1. With `*gc-verbose*` set, a collection that ends with more live bytes than it started with prints a wrapped reclaimed figure, such as `18446744073709466584 reclaimed`, from `before - live_bytes` in `src/eval/collect.zig`. Acceptance: the figure is never negative or wrapped
+  - [x] 13.8.2. `(ext:save-image #p"stock.zimg")` signals `type-error`. Acceptance: it takes a pathname designator
+  - [x] 13.8.3. `(ext:finalize obj 'note-closed)` signals `type-error`. Acceptance: it takes a function designator
+  - [x] 13.8.4. `ext:quasiquote`, `ext:unquote` and `ext:unquote-splicing` are special forms that `special-operator-p` returns NIL for. Acceptance: it returns true for each
+- [x] 13.9. WebAssembly
+  - [x] 13.9.1. In the wasm build `(car 5)` reports "An argument is not of the type the function needs." where the native build reports "5 is not of type LIST." Acceptance: both builds report the same message
+  - [x] 13.9.2. An unhandled error in the browser loader's `evaluate()` enters the debugger, which reads the rest of that text as debugger input, and `ok` stays true. Acceptance: `evaluate()` returns the error's report with `ok` false and the rest of the text unread
 
 Phase 14: Repository Badges
 
@@ -885,6 +885,20 @@ Phase 15: Publish on Homebrew
   - [ ] 15.3.1. `brew install zisp-lang/zisp/zisp` installs the release binary on macOS and Linux. Acceptance: `brew test zisp` passes on aarch64-macos and x86_64-linux
   - [ ] 15.3.2. `brew install --HEAD zisp-lang/zisp/zisp` builds from `main`. Acceptance: the installed `zisp --version` runs
   - [ ] 15.3.3. The README and https://zisp.org/docs/getting-started give the `brew tap` and `brew install` commands. Acceptance: following them on a machine without zisp installs a working `zisp`
+
+Phase 16: zisp.org
+
+- [ ] 16.1. The home page shows the ansi-test results: tests passed interpreted and compiled, beside SBCL's and CLISP's, with the date of the run and a link to the CI run they came from. Acceptance: the numbers match `zig-out/ansi-results/*.txt` from that run
+- [ ] 16.2. zisp.org hosts the browser REPL built by `zig build wasm`, and the WebAssembly card on the home page links to it. Acceptance: typing `(+ 1 2)` into the hosted page prints `3`
+- [ ] 16.3. The hero example is one program instead of three unrelated snippets, and it does not repeat what `area.lisp` shows. Acceptance: running it with `zisp` prints the output shown under it
+- [ ] 16.4. The examples include programs for what zisp has beyond the standard
+  - [ ] 16.4.1. An example embeds zisp in a Zig program. Acceptance: it builds with `zig build` and prints the output shown
+  - [ ] 16.4.2. An example evaluates Lisp at Zig comptime. Acceptance: it builds and prints the output shown
+  - [ ] 16.4.3. An example saves a session with `ext:save-image` and starts from it. Acceptance: running the commands shown prints the output shown
+  - [ ] 16.4.4. An example calls JavaScript from Lisp with `js:call` in the browser build. Acceptance: it runs in the hosted REPL and prints the output shown
+- [ ] 16.5. `words.lisp` prints its counts in an order the standard defines, instead of the order `maphash` visits them. Acceptance: the output is the same in zisp, SBCL and CLISP
+- [ ] 16.6. The install section says zisp is built from source and has no binary releases yet, and gives the Homebrew commands once the tap exists. Acceptance: the section matches how zisp can be installed on the day it is deployed
+- [ ] 16.7. Every example on the home page is run by a test, so a change to zisp that alters an example's output fails. Acceptance: changing one shown output line makes the test fail
 
 ---
 

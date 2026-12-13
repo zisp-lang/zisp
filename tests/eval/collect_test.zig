@@ -301,3 +301,22 @@ test "a value the Lisp stack no longer holds is reclaimed" {
 
     try testing.expectEqual(before, fx.liveBytes());
 }
+
+test "a verbose collection that promotes from the nursery reports no more reclaimed than it started with" {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    _ = try fx.eval("(setq *gc-trigger* 1000000000)");
+    try collect.maybeCollect(&fx.ev);
+    _ = try fx.eval("(setq *gc-verbose* t)");
+    _ = try fx.eval("(defparameter *kept* (make-list 2000))");
+    _ = try fx.eval("(gc)");
+    const held = fx.liveBytes() + fx.heap.objects.nurseryUsed();
+    fx.aw.clearRetainingCapacity();
+
+    try collect.maybeCollect(&fx.ev);
+
+    const line = fx.aw.written();
+    const tail = line[std.mem.indexOf(u8, line, ", ").? + 2 ..];
+    const figure = try std.fmt.parseInt(usize, tail[0..std.mem.indexOfScalar(u8, tail, ' ').?], 10);
+    try testing.expect(figure <= held);
+}

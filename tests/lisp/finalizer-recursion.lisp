@@ -68,3 +68,17 @@
 
 ;; And the cancelled one never ran at all.
 (check (= *ran* (1+ *cycles*)))
+;; A symbol names the action, and is looked up when the action runs.
+(defvar *named-ran* nil)
+(ext:finalize (list :named) 'note-named)
+(defun note-named () (setq *named-ran* t))
+
+(gc)
+
+(gc)
+
+(check *named-ran*)
+
+;; Anything else is not a function designator.
+(check (typep (nth-value 1 (ignore-errors (ext:finalize (list :bad) 42))) 'type-error))
+

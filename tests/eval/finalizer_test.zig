@@ -13,7 +13,7 @@ const heap_mod = zisp.heap;
 const Evaluator = zisp.eval.Evaluator;
 
 const corpus_path = "tests/lisp/finalizer-recursion.lisp";
-const expected_checks = 5;
+const expected_checks = 7;
 
 const Fixture = struct {
     arena: std.heap.ArenaAllocator,
@@ -75,4 +75,12 @@ test "the corpus leaves nothing registered and nothing waiting" {
     try testing.expectEqual(@as(usize, 0), fx.ev.finalizers.items.len);
     try testing.expectEqual(@as(usize, 0), fx.ev.pending.items.len);
     try testing.expect(!fx.ev.draining);
+}
+
+test "an action named by a symbol with no function signals when it runs" {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    try zisp.builtins.system.evalSource(&fx.ev, "(ext:finalize (list :unnamed) 'no-such-action)");
+
+    try testing.expectError(error.UnboundFunction, zisp.builtins.system.evalSource(&fx.ev, "(gc)"));
 }

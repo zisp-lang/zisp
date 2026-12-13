@@ -105,7 +105,7 @@ fn weakPointerPFn(p: *anyopaque, args: []const Value) Error!Value {
 fn finalizeFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 2) return Error.WrongArgCount;
-    if (!function.isFunction(args[1])) return Error.TypeError;
+    if (!function.isFunction(args[1]) and !args[1].isSymbol()) return ev.typeMismatch(args[1], "FUNCTION");
     const weak = try ev.heap.allocWeakPointer(args[0]);
     try ev.finalizers.append(ev.allocator, .{ .object = weak, .action = args[1] });
     return args[0];

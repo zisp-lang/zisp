@@ -56,13 +56,20 @@ export fn zisp_reply(ptr: [*]u8, len: usize) void {
     reply = ptr[0..len];
 }
 
-/// Read, evaluate and print every form in the `len` bytes at `ptr`,
-/// as the REPL does. The text printed replaces the previous output.
-/// 0 when every form was read and evaluated, 1 otherwise.
+/// Read, evaluate and print every form in the `len` bytes at `ptr`.
+/// The text printed replaces the previous output. 0 when every form was
+/// read and evaluated. An error no handler took stops at that form,
+/// writes the error's report on a line of its own, and gives 1.
 export fn zisp_eval(ptr: [*]const u8, len: usize) i32 {
     const repl = session orelse return 1;
     output.clearRetainingCapacity();
-    repl.run(ptr[0..len]) catch return 1;
+    repl.evalForms(ptr[0..len], true) catch |failure| {
+        if (repl.ev.output_column != 0) repl.out.writeByte('\n') catch return 1;
+        repl.writeFailure(failure, repl.out) catch return 1;
+        repl.out.writeByte('\n') catch return 1;
+        repl.ev.output_column = 0;
+        return 1;
+    };
     repl.out.flush() catch return 1;
     return 0;
 }

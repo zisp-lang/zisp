@@ -16,6 +16,7 @@ const hash_tables = @import("hash_tables.zig");
 const streams = @import("streams.zig");
 const system = @import("system.zig");
 const fs = @import("fs.zig");
+const pathnames = @import("pathnames.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -628,8 +629,7 @@ fn saveImageFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
     const io = ev.io orelse return Error.FileError;
-    const path = try heap.stringUtf8Alloc(ev.allocator, if (heap.isString(args[0])) args[0] else return ev.typeMismatch(args[0], "STRING"));
-    defer ev.allocator.free(path);
+    const path = try pathnames.hostNamestring(ev, args[0]);
     const bytes = try saveSession(ev, ev.allocator);
     defer ev.allocator.free(bytes);
     try fs.writeFile(io, path, bytes);

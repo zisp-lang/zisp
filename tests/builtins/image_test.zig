@@ -111,6 +111,28 @@ test "an image of a session starts a session where its definitions work" {
     try testing.expect((try fx.evalStr("(equal (loop for i below 3 collect (* i i)) '(0 1 4))")).equalsRaw(value.T));
 }
 
+test "an image saves to a pathname" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try Fixture.init(testing.allocator, null);
+    defer fx.deinit(testing.allocator);
+    const form = try std.fmt.allocPrint(testing.allocator, "(ext:save-image #p\".zig-cache/tmp/{s}/stock.zimg\")", .{tmp.sub_path});
+    defer testing.allocator.free(form);
+
+    _ = try fx.evalStr(form);
+
+    const saved = try tmp.dir.readFileAlloc(std.testing.io, "stock.zimg", testing.allocator, .unlimited);
+    defer testing.allocator.free(saved);
+    try testing.expect(std.mem.startsWith(u8, saved, "ZISPIMG"));
+}
+
+test "saving an image to something that names no file signals a type error" {
+    const fx = try Fixture.init(testing.allocator, null);
+    defer fx.deinit(testing.allocator);
+
+    try testing.expectError(error.TypeError, fx.evalStr("(ext:save-image 42)"));
+}
+
 test "the same session saved twice gives the same bytes" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

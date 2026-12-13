@@ -29,6 +29,8 @@
 ;; The standard macros zisp runs as special operators have macro
 ;; definitions too.
 (and (macro-function 'defun) (not (special-operator-p 'defun)))
+(and (special-operator-p 'ext:quasiquote) (special-operator-p 'ext:unquote) (special-operator-p 'ext:unquote-splicing))
+(not (special-operator-p 'ext:finalize))
 (equal (funcall (macro-function 'lambda) '(lambda (x) x) nil) '(function (lambda (x) x)))
 (equal (multiple-value-list (funcall #'macroexpand-1 '(no-such-macro 1))) '((no-such-macro 1) nil))
 

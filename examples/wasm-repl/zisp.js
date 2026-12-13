@@ -51,7 +51,8 @@ globalThis.loadZisp = function loadZisp(wasmBytes) {
 
   return {
     // Every form in `text` is read, evaluated and printed, as at the REPL.
-    // `ok` is false when a form could not be read or evaluated.
+    // `ok` is false when a form could not be read or evaluated. The output
+    // then ends with the error's report, and the forms after it are unread.
     evaluate(text) {
       const [pointer, length] = writeText(text);
       const status = zisp.zisp_eval(pointer, length);
