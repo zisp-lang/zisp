@@ -858,6 +858,34 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [ ] 13.9.1. In the wasm build `(car 5)` reports "An argument is not of the type the function needs." where the native build reports "5 is not of type LIST." Acceptance: both builds report the same message
   - [ ] 13.9.2. An unhandled error in the browser loader's `evaluate()` enters the debugger, which reads the rest of that text as debugger input, and `ok` stays true. Acceptance: `evaluate()` returns the error's report with `ok` false and the rest of the text unread
 
+Phase 14: Repository Badges
+
+- [ ] 14.1. Coverage badge
+  - [ ] 14.1.1. `.github/workflows/ci.yml` runs `zig build coverage` under kcov and uploads `coverage/test/cobertura.xml` to Codecov. Acceptance: Codecov shows a report for the latest commit on `main`
+  - [ ] 14.1.2. The README shows the Codecov badge for `main`. Acceptance: the badge shows the coverage percentage from that report
+- [ ] 14.2. Release badge
+  - [ ] 14.2.1. A GitHub release is published with a tag that matches the `version` in `build.zig.zon`. Acceptance: `https://img.shields.io/github/v/release/zisp-lang/zisp` shows that version
+  - [ ] 14.2.2. The README shows the release badge. Acceptance: the badge links to the latest release
+- [ ] 14.3. OpenSSF Scorecard badge
+  - [ ] 14.3.1. A Scorecard workflow runs on pushes to `main` and publishes its results. Acceptance: `https://api.scorecard.dev/projects/github.com/zisp-lang/zisp` returns a score
+  - [ ] 14.3.2. The README shows the Scorecard badge. Acceptance: the badge shows that score
+
+Phase 15: Publish on Homebrew
+
+- [ ] 15.1. Release builds
+  - [ ] 15.1.1. `build.zig.zon` carries a release version and `zisp --version` prints it. Acceptance: a test runs `zisp --version` and checks it against `build.zig.zon`
+  - [ ] 15.1.2. `.github/workflows/release.yml` runs on a pushed `v*` tag, fails when the tag does not match the `build.zig.zon` version, and builds `-Doptimize=ReleaseFast` binaries for aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux. Acceptance: pushing a test tag produces the four binaries as workflow artifacts
+  - [ ] 15.1.3. Each binary is packed as a `.tar.gz` with `LICENSE`, and a `.sha256` file is written next to it. Acceptance: `shasum -a 256 -c` passes on each download
+  - [ ] 15.1.4. The workflow publishes a GitHub release for the tag with the archives and checksums attached. Acceptance: the release page lists all eight files, and each binary run with `--version` prints the tag's version
+- [ ] 15.2. The tap
+  - [ ] 15.2.1. The repository `zisp-lang/homebrew-zisp` exists with `Formula/zisp.rb`. Acceptance: `brew tap zisp-lang/zisp` succeeds
+  - [ ] 15.2.2. `scripts/formula.sh <owner/repo> <tag>` writes the formula from the release's archives and checksums: one `url` and `sha256` per macOS and Linux architecture, `head` building from source with Zig 0.17.1, and a `test do` block that runs `zisp --batch --quiet --eval '(+ 1 2)'` and checks that it prints `3`. Acceptance: `brew audit --strict --formula zisp` passes on the result
+  - [ ] 15.2.3. The release workflow writes the formula and pushes it to the tap with a token stored as the `TAP_TOKEN` secret, which can write only to `zisp-lang/homebrew-zisp`. Acceptance: after a release, the tap's `Formula/zisp.rb` names the new version
+- [ ] 15.3. Installing
+  - [ ] 15.3.1. `brew install zisp-lang/zisp/zisp` installs the release binary on macOS and Linux. Acceptance: `brew test zisp` passes on aarch64-macos and x86_64-linux
+  - [ ] 15.3.2. `brew install --HEAD zisp-lang/zisp/zisp` builds from `main`. Acceptance: the installed `zisp --version` runs
+  - [ ] 15.3.3. The README and https://zisp.org/docs/getting-started give the `brew tap` and `brew install` commands. Acceptance: following them on a machine without zisp installs a working `zisp`
+
 ---
 
 Compliance Tracking

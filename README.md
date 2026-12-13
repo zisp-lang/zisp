@@ -1,28 +1,40 @@
 # zisp
 
-Common Lisp implementation written in Zig, targeting the ANSI INCITS 226-1994
-standard.
+[![CI](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml/badge.svg)](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/zisp-lang/zisp)](LICENSE)
+[![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d)](https://ziglang.org/download/)
+[![Docs](https://img.shields.io/badge/docs-zisp.org-blue)](https://zisp.org/docs)
+
+A Common Lisp implementation written in Zig, targeting the ANSI INCITS
+226-1994 standard.
 
 ## Requirements
 
 - Zig 0.17.1 (pinned in `build.zig.zon`)
-- Bash (only for `tests/run-ansi.sh`)
-- Node (only for `zig build wasi-test` and `zig build wasm-test`)
-- Linux or macOS — Windows is a non-goal
+- Linux or macOS. Windows is not supported (use WSL).
+- kcov, for `zig build coverage`
+- Python 3, for the coverage summary `./test.sh` prints
+- Bash, for the scripts under `tests/`
+- Node, for `zig build wasi-test` and `zig build wasm-test`
+- SBCL and CLISP, to compare results with them (`tests/run-corpus-sbcl.sh`,
+  `tests/run-ansi-reference.sh`)
 
 ## Cloning
 
-The ANSI test suite ships as a git submodule under `vendor/ansi-test/`
-(GPL — kept separate from the zisp tree). After cloning:
+The ANSI test suite is a git submodule under `vendor/ansi-test/`. It is GPL
+and kept outside the zisp source tree.
 
 ```sh
-git clone <url> zisp
-cd zisp
+git clone --recurse-submodules https://github.com/zisp-lang/zisp.git
+```
+
+In a clone made without `--recurse-submodules`:
+
+```sh
 git submodule update --init --recursive
 ```
 
-If you cloned without `--recurse-submodules`, run the `submodule update`
-line above. To pull upstream submodule changes later:
+To pull upstream changes to the suite:
 
 ```sh
 git submodule update --remote vendor/ansi-test
@@ -33,22 +45,80 @@ git submodule update --remote vendor/ansi-test
 ```sh
 zig build              # build the zisp binary into zig-out/bin/
 zig build run          # build and run the REPL
-zig build tests        # run unit tests
-zig build coverage     # run unit tests under kcov; report in ./coverage/
-zig build ansi-test    # run the ANSI compliance suite
-zig build wasi-test    # run the corpora in the wasm32-wasi build under Node
-zig build wasm         # build the browser REPL into zig-out/web/
-zig build wasm-test    # run the browser REPL's demo under Node
 ```
 
-### Build options
+## Tests
+
+`./test.sh` runs `zig fmt --check`, `zig build`, `zig build tests`, and
+`zig build coverage`, then prints the line coverage. The project requires 100%
+coverage.
 
 ```sh
-zig build -Doptimize=ReleaseFast    # standard Zig optimization modes
-zig build -Dansi-tests=true         # include ansi-test in the default build
-zig build -Dprofile=true            # enable profiling hooks (placeholder)
-zig build -Dfreestanding=true       # leave out the file system and the FFI
+zig build tests        # unit tests
+zig build coverage     # unit tests under kcov, report in coverage/
+zig build ansi-test    # the ANSI Common Lisp test suite
+zig build rt-tests -- <slice>...   # rt-based ansi-test slices
+zig build gclload      # load ansi-test through its own gclload1.lsp
+zig build subtypep-sbcl            # compare subtypep with SBCL on ansi-test's calls
+zig build wasi-test    # the corpora in the wasm32-wasi build, under Node
+zig build wasm-test    # the browser REPL's demo in the wasm32-freestanding build, under Node
+zig build fuzz-reader  # the reader fuzzer
+zig build gc-stress    # the collector's long-running stress corpus
+zig build tco-soak     # tail-recursive loops for a minute each
 ```
+
+`MODE=compile zig build ansi-test` runs the suite compiled instead of
+interpreted.
+
+## Benchmarks
+
+```sh
+zig build bytecode-bench     # the bytecode VM against the interpreter
+zig build unboxing-bench     # typed loops compiled against the interpreter
+zig build optimize-bench     # (speed 3) against (speed 0)
+zig build gc-pause           # the share of a run the collector takes
+zig build boyer              # the collector on cl-bench's Boyer benchmark
+zig build image-cold-start   # starting from a saved image
+```
+
+## Build options
+
+```sh
+zig build -Doptimize=ReleaseFast    # Zig optimization mode
+zig build -Dfreestanding=true       # leave out the file system and the FFI
+zig build -Ddispatch=threaded       # bytecode dispatch: loop (default), threaded, or tail
+zig build -Dgc-torture=100          # collect every 100 allocations (0 = off)
+zig build -Dansi-tests=true         # run ansi-test as part of zig build
+zig build -Dprofile=true            # profiling hooks (no effect yet)
+```
+
+## WebAssembly
+
+```sh
+zig build wasm         # build the REPL page into zig-out/web/
+```
+
+The page, its loader `zisp.js`, and the demo program are in
+`examples/wasm-repl/`. `zig build wasm` copies the page and loader into
+`zig-out/web/` with `zisp.wasm` and `zisp-wasm.js`, which holds the module and
+the demo, so `zig-out/web/index.html` works opened from disk.
+
+## CI
+
+`.github/workflows/ci.yml` runs the tests on Ubuntu and macOS, the WebAssembly
+and freestanding builds, the saved-image cold start, and ansi-test interpreted
+and compiled, and checks that no ansi-test case that passes in both SBCL and
+CLISP fails in zisp.
+
+## Scripts
+
+- `scripts/coverage_gaps.py` lists the lines with no coverage, from kcov's
+  `coverage/test/cobertura.xml`.
+- `scripts/unicode_letters.py` writes `src/runtime/unicode_letters.zig` from
+  the Unicode database Python ships with.
+- `scripts/misplaced_tests.sh` finds tests in `src/` that belong under
+  `tests/`.
+- `scripts/line_counts.sh` lists Zig source files by line count.
 
 ## Documentation
 
@@ -56,6 +126,6 @@ The manual is at [zisp.org/docs](https://zisp.org/docs).
 
 ## License
 
-Zisp itself is MIT-licensed; see [LICENSE](LICENSE). The ansi-test suite
-under `vendor/ansi-test/` is GPL — referenced but not redistributed inside
-this tree.
+zisp is MIT-licensed. See [LICENSE](LICENSE). The ansi-test suite under
+`vendor/ansi-test/` is GPL. The repository refers to it as a submodule and
+does not include its files.
