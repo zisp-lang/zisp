@@ -25,10 +25,16 @@ die() { echo "error: $*" >&2; exit 1; }
 
 [[ -d "$SUITE" ]] || die "ansi-test suite not found at $SUITE. Initialize the submodule."
 [[ -x "$ZISP"  ]] || die "zisp binary not found at $ZISP. Run 'zig build' first."
-# Each slice runs from inside the suite, so a relative path has to be
-# made absolute first.
+# Each slice runs from inside a copy of the suite, so a relative path has
+# to be made absolute first.
 ZISP="$(cd "$(dirname "$ZISP")" && pwd)/$(basename "$ZISP")"
 (( $# > 0 )) || die "usage: $(basename "$0") <slice>..."
+
+# Some tests write files into the directory they run in, so the slices run
+# in a copy that is removed on exit.
+COPY="$(mktemp -d)"
+trap 'rm -rf "$COPY"' EXIT
+rsync -a --exclude '*.zfasl' --exclude '.git' "$SUITE/" "$COPY/"
 
 status=0
 
@@ -36,7 +42,7 @@ for slice in "$@"; do
   driver="$ROOT/tests/lisp/ansi-$slice.lisp"
   [[ -f "$driver" ]] || die "no driver at $driver"
 
-  output="$(cd "$SUITE" && "$ZISP" --batch --eval "(setf ext:*evaluator-mode* :$MODE)" \
+  output="$(cd "$COPY" && "$ZISP" --batch --eval "(setf ext:*evaluator-mode* :$MODE)" \
     --load "$PRELUDE" --load "$driver" 2>&1)" || true
 
   tally="$(grep -E "^ANSI-RT $slice [0-9]+ [0-9]+ [0-9]+ [0-9]+$" <<<"$output" | tail -n1 || true)"

@@ -224,6 +224,10 @@ const Layout = struct {
     /// blanks out to the innermost block's indentation. False once
     /// `*print-lines*` lines are out, which ends the output.
     fn newLine(self: *Layout) !bool {
+        // A break drops the blanks that were about to end the line.
+        while (self.out.items.len > self.line_start and self.out.items[self.out.items.len - 1] == ' ') {
+            _ = self.out.pop();
+        }
         if (self.options.lines) |most| {
             if (self.lines >= most) {
                 try self.write(" ..");
@@ -234,10 +238,6 @@ const Layout = struct {
                 }
                 return false;
             }
-        }
-        // A break drops the blanks that were about to end the line.
-        while (self.out.items.len > self.line_start and self.out.items[self.out.items.len - 1] == ' ') {
-            _ = self.out.pop();
         }
         try self.out.append(self.allocator, '\n');
         self.lines += 1;

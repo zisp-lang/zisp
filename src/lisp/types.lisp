@@ -646,6 +646,7 @@ excludes."
         ((streamp object) :stream)
         ((random-state-p object) :random-state)
         ((readtablep object) :readtable)
+        ((ext:weak-pointerp object) :weak-pointer)
         (t :other)))
 
 (defun %ct-member (objects)
@@ -797,6 +798,7 @@ one this file knows. Each is built once."
     (echo-stream (%ct-full-kinds '(:echo-stream)))
     (random-state (%ct-full-kinds '(:random-state)))
     (readtable (%ct-full-kinds '(:readtable)))
+    (ext:weak-pointer (%ct-full-kinds '(:weak-pointer)))
     (structure-object (%ct-full-kinds (list :struct-rest)))
     (t nil)))
 

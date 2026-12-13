@@ -830,12 +830,12 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.4.4. `(/ 0.0 0.0)` signals `division-by-zero`. Acceptance: it signals `floating-point-invalid-operation`
   - [x] 13.4.5. `(make-random-state t)` seeds from the next draw of `*random-state*`, which starts from a fixed seed, so every run draws the same numbers. Acceptance: two processes calling `(random 1000000 (make-random-state t))` print different numbers
   - [x] 13.4.6. `alpha-char-p` returns NIL for U+01C6 and U+FB01, so `(string-capitalize "ǆemal")` returns `"ǆEmal"`. Acceptance: both are alphabetic, and capitalizing leaves the rest of the word lowercase
-- [ ] 13.5. The printer
-  - [ ] 13.5.1. Hash tables print as `#<heap-object ...>` through `prin1`, `print`, `~A` and the REPL. Acceptance: they print as `#<HASH-TABLE :TEST EQL :COUNT 0 ...>`
-  - [ ] 13.5.2. `(type-of (ext:make-weak-pointer "x"))` returns `ATOM`, and a weak pointer prints as `#<heap-object ...>`. Acceptance: `type-of` returns `EXT:WEAK-POINTER`, and the printed form names it
-  - [ ] 13.5.3. `*print-circle*` does not follow structure slots: a node whose `next` slot holds itself prints nested `#S(NODE ...)` down to `#<deep>`, and a structure shared through a slot gets no label. Acceptance: it prints `#1=#S(NODE :VALUE 1 :NEXT #1#)`
-  - [ ] 13.5.4. `*print-radix*` puts no marker on a ratio in base ten: `1/3` prints as `1/3`. Acceptance: it prints `#10r1/3`
-  - [ ] 13.5.5. When `*print-lines*` cuts output off, the last line keeps its trailing blank before ` ..`, as in `BETA  ..`. Acceptance: one space precedes ` ..`
+- [x] 13.5. The printer
+  - [x] 13.5.1. Hash tables print as `#<heap-object ...>` through `prin1`, `print`, `~A` and the REPL. Acceptance: they print as `#<HASH-TABLE :TEST EQL :COUNT 0 ...>`
+  - [x] 13.5.2. `(type-of (ext:make-weak-pointer "x"))` returns `ATOM`, and a weak pointer prints as `#<heap-object ...>`. Acceptance: `type-of` returns `EXT:WEAK-POINTER`, and the printed form names it
+  - [x] 13.5.3. `*print-circle*` does not follow structure slots: a node whose `next` slot holds itself prints nested `#S(NODE ...)` down to `#<deep>`, and a structure shared through a slot gets no label. Acceptance: it prints `#1=#S(NODE :VALUE 1 :NEXT #1#)`
+  - [x] 13.5.4. `*print-radix*` puts no marker on a ratio in base ten: `1/3` prints as `1/3`. Acceptance: it prints `#10r1/3`
+  - [x] 13.5.5. When `*print-lines*` cuts output off, the last line keeps its trailing blank before ` ..`, as in `BETA  ..`. Acceptance: one space precedes ` ..`
 - [ ] 13.6. Structures
   - [ ] 13.6.1. A `:read-only` slot can be written with `setf` on its accessor. Acceptance: there is no `setf` function for it, and the `setf` signals an error
   - [ ] 13.6.2. A slot `:type` is not checked: `(make-bin :qty "many")` is accepted for an `integer` slot. Acceptance: at the default safety it signals `type-error`

@@ -111,3 +111,36 @@
 (check (string= "#2A((a ...) ...)" (write-to-string #2a((a b) (c d)) :length 1 :case :downcase)))
 (check (string= "#2A(#)" (write-to-string #2a((a)) :level 1)))
 (check (string= "(# #*1101 \"abc\")" (write-to-string '(#(a) #*1101 "abc") :level 1)))
+
+;; A ratio has no trailing-point form for base ten, so `*print-radix*`
+;; marks it with `#10r`. A bignum takes the point as a fixnum does.
+(check (string= "#10r1/3" (let ((*print-radix* t)) (prin1-to-string 1/3))))
+(check (string= "#x1/3" (let ((*print-radix* t) (*print-base* 16)) (prin1-to-string 1/3))))
+(check (string= "1000000000000000000000." (let ((*print-radix* t)) (prin1-to-string (expt 10 21)))))
+
+;; `*print-circle*` follows structure slots, and output a `print-object`
+;; method writes shares the labels of the write it runs inside.
+(defstruct circle-node value next)
+(defstruct tagged-node label next)
+(defmethod print-object ((node tagged-node) stream)
+  (format stream "<~A ~S>" (tagged-node-label node) (tagged-node-next node)))
+
+(check (let ((node (make-circle-node :value 1)))
+         (setf (circle-node-next node) node)
+         (string= "#1=#S(CIRCLE-NODE :VALUE 1 :NEXT #1#)"
+                  (let ((*print-circle* t)) (prin1-to-string node)))))
+(check (let ((node (make-circle-node :value 1)))
+         (setf (circle-node-next node) node)
+         (string= "#1=#S(CIRCLE-NODE :VALUE 1 :NEXT #1#)"
+                  (let ((*print-circle* t)) (format nil "~S" node)))))
+(check (let* ((shared (make-circle-node :value 2))
+              (both (list (make-circle-node :value 3 :next shared)
+                          (make-circle-node :value 4 :next shared))))
+         (string= "(#S(CIRCLE-NODE :VALUE 3 :NEXT #1=#S(CIRCLE-NODE :VALUE 2 :NEXT NIL)) #S(CIRCLE-NODE :VALUE 4 :NEXT #1#))"
+                  (let ((*print-circle* t) (*print-pretty* nil)) (prin1-to-string both)))))
+(check (let ((node (make-tagged-node :label 'a)))
+         (setf (tagged-node-next node) node)
+         (string= "#1=<A #1#>" (let ((*print-circle* t)) (prin1-to-string node)))))
+(check (let ((cycle (list 1)))
+         (setf (cdr cycle) cycle)
+         (string= "#1=(1 . #1#)" (let ((*print-circle* t)) (format nil "~S" cycle)))))

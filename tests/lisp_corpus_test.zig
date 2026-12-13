@@ -251,7 +251,7 @@ test "reader macros corpus" {
 
 test "pretty printer corpus" {
     const checked = try runCorpus("pretty-printer", @embedFile("lisp/pretty-printer-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 21), checked);
+    try testing.expectEqual(@as(u32, 23), checked);
 }
 
 test "environment corpus" {

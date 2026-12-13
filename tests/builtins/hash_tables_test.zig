@@ -403,3 +403,23 @@ test "the accessors check their argument counts" {
         try fx.expectErr(Error.WrongArgCount, src);
     }
 }
+
+test "a hash table prints its test, its count and its address" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    const printed = try fx.evalStr(
+        \\(let ((h (make-hash-table :test 'equal)))
+        \\  (setf (gethash "k" h) 1)
+        \\  (prin1-to-string h))
+    );
+    const text = try zisp.heap.stringUtf8Alloc(testing.allocator, printed);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.startsWith(u8, text, "#<HASH-TABLE :TEST EQUAL :COUNT 1 {"));
+    try testing.expect(std.mem.endsWith(u8, text, "}>"));
+}
+
+test "a hash table cannot be printed readably" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectErr(Error.PrintNotReadable, "(let ((*print-readably* t)) (prin1-to-string (make-hash-table)))");
+}

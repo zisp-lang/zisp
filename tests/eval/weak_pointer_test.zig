@@ -12,7 +12,7 @@ const heap_mod = zisp.heap;
 const Evaluator = zisp.eval.Evaluator;
 
 const corpus_path = "tests/lisp/weak-pointer.lisp";
-const expected_checks = 10;
+const expected_checks = 17;
 
 const Fixture = struct {
     arena: std.heap.ArenaAllocator,

@@ -28,6 +28,7 @@ pub fn registerGc(ev: *Evaluator) !void {
     try defineExtension(ev, "MAKE-WEAK-POINTER", &makeWeakPointerFn);
     try defineExtension(ev, "WEAK-POINTER-VALUE", &weakPointerValueFn);
     try defineExtension(ev, "WEAK-POINTERP", &weakPointerPFn);
+    _ = try ev.interner.internExtension("WEAK-POINTER");
     try defineExtension(ev, "FINALIZE", &finalizeFn);
     try defineExtension(ev, "CANCEL-FINALIZATION", &cancelFinalizationFn);
     function.asFunction(symbol_mod.symbol(

@@ -258,6 +258,7 @@ fn typeOfFn(p: *anyopaque, args: []const Value) Error!Value {
     if (heap.isString(v) or heap.isArray(v)) return arrayTypeOf(ev, v);
     if (v.tag() == .char) return ev.interner.intern(characterTypeName(v.toChar()));
     if (function.isCompiledFunction(v)) return ev.interner.intern("COMPILED-FUNCTION");
+    if (heap.isWeakPointer(v)) return ev.interner.internExtension("WEAK-POINTER");
     return ev.interner.intern(nameOf(classOf(ev, v)));
 }
 
@@ -426,6 +427,9 @@ fn isSimple(v: Value) bool {
 
 fn typepAtomic(ev: *Evaluator, v: Value, spec: Value) Error!bool {
     const name = symbol_mod.symbol(spec).name;
+    if (std.mem.eql(u8, name, "WEAK-POINTER") and spec.equalsRaw(try ev.interner.internExtension("WEAK-POINTER"))) {
+        return heap.isWeakPointer(v);
+    }
     if (std.mem.eql(u8, name, "SIMPLE-ARRAY")) return (heap.isString(v) or heap.isArray(v)) and isSimple(v);
     if (std.mem.eql(u8, name, "BASE-STRING")) return heap.isString(v) and heap.asString(v).base;
     if (std.mem.eql(u8, name, "SIMPLE-BASE-STRING")) {

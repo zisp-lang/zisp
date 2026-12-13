@@ -152,6 +152,13 @@ pub fn circleWanted(ev: *Evaluator) bool {
     return !v.equalsRaw(value.NIL);
 }
 
+/// The labels of the write a `print-object` method is running inside,
+/// when `*print-circle*` is still true.
+pub fn activeCircle(ev: *Evaluator) ?*circle_mod.State {
+    if (!circleWanted(ev)) return null;
+    return ev.print_circle;
+}
+
 /// What printing shows of an object under `*print-length*` and
 /// `*print-level*`, which bounds what `*print-circle*` labels.
 pub fn circleLimits(ev: *Evaluator) circle_mod.Limits {
@@ -1054,7 +1061,14 @@ fn printPadded(r: *Runner, directive: Directive, args: *Args, settings: printer.
 
 fn render(r: *Runner, v: Value, given: printer.Settings) Error![]const u8 {
     var settings = given;
-    if (r.circle) |state| settings.circle = state;
+    var own_circle: ?circle_mod.State = null;
+    defer if (own_circle) |*owned| owned.deinit(r.allocator);
+    if (r.circle orelse activeCircle(r.ev)) |state| {
+        settings.circle = state;
+    } else if (circleWanted(r.ev)) {
+        own_circle = try circle_mod.scanLimited(r.allocator, v, circleLimits(r.ev));
+        settings.circle = &own_circle.?;
+    }
     // A condition or a restart prints as its report where nothing asked
     // for output that reads back, which is what `~A` and `princ` want of it.
     if (!settings.escape) {

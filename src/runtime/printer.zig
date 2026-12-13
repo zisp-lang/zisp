@@ -177,14 +177,17 @@ fn printValue(ctx: *PrintCtx, v: Value, depth: u32) PrintError!void {
     if (v.equalsRaw(value.NIL)) return printSymbol(ctx, v);
     // A shared object announces its label the first time and refers back
     // to it after, which is what lets a cycle terminate on paper.
-    if (ctx.settings.circle) |state| {
+    // The object a `print-object` method is writing had its label written
+    // before the method ran.
+    const labeled_by_caller = depth == 0 and v.equalsRaw(ctx.settings.unhooked);
+    if (ctx.settings.circle) |state| if (!labeled_by_caller) {
         if (state.get(v)) |label| {
             const id = state.assign(label);
             if (label.printed) return ctx.writer.print("#{d}#", .{id});
             label.printed = true;
             try ctx.writer.print("#{d}=", .{id});
         }
-    }
+    };
     if (ctx.settings.hook) |hook| {
         if (!v.equalsRaw(ctx.settings.unhooked) and hook.wants(hook.context, v)) {
             var inner = ctx.settings;
@@ -449,6 +452,25 @@ fn printHeap(ctx: *PrintCtx, v: Value, depth: u32) PrintError!void {
             if (ctx.settings.readably) return notReadable(v);
             try printFunction(ctx, v);
         },
+        .hash_table => {
+            if (ctx.settings.readably) return notReadable(v);
+            const table = heap.asHashTable(v);
+            const test_name = switch (table.hash_test) {
+                .eq => "EQ",
+                .eql => "EQL",
+                .equal => "EQUAL",
+                .equalp => "EQUALP",
+            };
+            try ctx.writer.print("#<HASH-TABLE :TEST {s} :COUNT {d} {{{X}}}>", .{ test_name, table.live_count, v.toHeapAddr() });
+        },
+        .weak_pointer => {
+            if (ctx.settings.readably) return notReadable(v);
+            const referent = heap.asWeakPointer(v).referent;
+            if (referent.equalsRaw(value.BROKEN)) return ctx.writer.writeAll("#<WEAK-POINTER broken>");
+            try ctx.writer.writeAll("#<WEAK-POINTER ");
+            try printValue(ctx, referent, depth + 1);
+            try ctx.writer.writeByte('>');
+        },
         else => {
             if (ctx.settings.readably) return notReadable(v);
             try ctx.writer.print("#<heap-object {x}>", .{v.toHeapAddr()});
@@ -586,11 +608,15 @@ fn printBignum(ctx: *PrintCtx, v: Value) PrintError!void {
     const base = clampBase(ctx.settings.base);
     if (ctx.settings.radix) try writeRadixPrefix(ctx, base);
     try writeIntegerValue(ctx, v, base);
+    if (ctx.settings.radix and base == 10) try ctx.writer.writeByte('.');
 }
 
 fn printRatio(ctx: *PrintCtx, v: Value) PrintError!void {
     const base = clampBase(ctx.settings.base);
-    if (ctx.settings.radix) try writeRadixPrefix(ctx, base);
+    // A ratio has no trailing-point form, so base ten takes `#10r`.
+    if (ctx.settings.radix) {
+        if (base == 10) try ctx.writer.writeAll("#10r") else try writeRadixPrefix(ctx, base);
+    }
     const r = heap.asRatio(v);
     try writeIntegerValue(ctx, r.numerator, base);
     try ctx.writer.writeByte('/');

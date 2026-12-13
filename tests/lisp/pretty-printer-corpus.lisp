@@ -55,6 +55,15 @@ A A A ")
                                (write "b" :stream s)))))
          "(a ..)")
 
+;; The blank before a line cut off by *print-lines* is dropped, and a
+;; list's close paren is one of the suffixes written after " ..".
+(string= (let ((*print-pretty* t) (*print-right-margin* 12) (*print-lines* 1))
+           (prin1-to-string '(alphabet betatron gammaray)))
+         "(ALPHABET ..)")
+(string= (let ((*print-pretty* t) (*print-right-margin* 12) (*print-lines* 1))
+           (format nil "~<~@{~A~^ ~:_~}~:>" '("ALPHA" "BETA" "GAMMA" "DELTA")))
+         "ALPHA BETA ..")
+
 ;; pprint-pop stops at *print-length* and at a tail that is not a list.
 (string= (let ((*print-length* 2))
            (pretty-out 100 (lambda (s) (pprint-fill s '(1 2 3)))))

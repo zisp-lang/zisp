@@ -407,11 +407,12 @@ fn printList(
 ) Error!void {
     const allocator = ev.heap.storage;
     const open = try intern(ev, s, if (parens) "(" else "");
+    const close = try intern(ev, s, if (parens) ")" else "");
     const empty = try intern(ev, s, "");
     try s.tokens.append(allocator, .{ .block_start = .{
         .prefix = open,
         .per_line = empty,
-        .suffix = empty,
+        .suffix = close,
     } });
 
     var rest = list;
@@ -672,7 +673,9 @@ pub fn writeValue(ev: *Evaluator, v: Value, stream: Value, comptime style: Write
     }
     var state: ?circle_mod.State = null;
     defer if (state) |*owned| owned.deinit(ev.allocator);
-    if (format.circleWanted(ev)) {
+    if (format.activeCircle(ev)) |shared| {
+        settings.circle = shared;
+    } else if (format.circleWanted(ev)) {
         state = try circle_mod.scanLimited(ev.allocator, v, format.circleLimits(ev));
         settings.circle = &state.?;
     }

@@ -31,6 +31,14 @@
 (check (ext:weak-pointerp *to-held*))
 (check (not (ext:weak-pointerp *held*)))
 
+(check (eq (type-of *to-held*) 'ext:weak-pointer))
+(check (typep *to-held* 'ext:weak-pointer))
+(check (not (typep *held* 'ext:weak-pointer)))
+(check (equal (multiple-value-list (subtypep 'ext:weak-pointer 'atom)) '(t t)))
+(check (string= (prin1-to-string *to-held*) "#<WEAK-POINTER (:HELD)>"))
+(check (handler-case (let ((*print-readably* t)) (prin1-to-string *to-held*) nil)
+         (print-not-readable () t)))
+
 ;; Before anything is collected both read back what they were given.
 (check (equal (multiple-value-list (ext:weak-pointer-value *to-held*))
               '((:held) t)))
@@ -54,6 +62,7 @@
 ;; The one nothing else refers to is broken, and says so with a second
 ;; value rather than by handing back nil.
 (check (equal (multiple-value-list (ext:weak-pointer-value *to-dropped*)) '(nil nil)))
+(check (string= (prin1-to-string *to-dropped*) "#<WEAK-POINTER broken>"))
 
 ;; What is held comes through ten collections in a row.
 (dotimes (i 10) (gc) (setq *seen* (ext:weak-pointer-value *to-held*)))

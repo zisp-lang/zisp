@@ -206,6 +206,9 @@ pub const Evaluator = struct {
     // running it. The printer has no way to carry an evaluator's error, so
     // it unwinds with `WriteFailed` and its caller takes this back.
     print_failure: ?Error = null,
+    // The `*print-circle*` labels of the write a `print-object` method is
+    // running inside, which the method's own output shares.
+    print_circle: ?*@import("../runtime/circle.zig").State = null,
 
     // Shallow-binding stack for special variables. `let`, `let*`, and
     // lambda-list binding push the old value cell here and restore on exit,

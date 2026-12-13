@@ -420,6 +420,9 @@ fn hookPrint(
     settings: printer.Settings,
 ) printer.PrintError!void {
     const ev = Evaluator.fromOpaque(context);
+    const outer_circle = ev.print_circle;
+    defer ev.print_circle = outer_circle;
+    ev.print_circle = settings.circle;
     printObject(ev, writer, v, settings) catch |e| {
         if (e == Error.OutOfMemory) return error.OutOfMemory;
         ev.print_failure = e;
@@ -457,6 +460,7 @@ fn writeUnhookedFn(p: *anyopaque, args: []const Value) Error!Value {
     const target = try streams.streamOf(ev, args[1], .output);
     var settings = format.writeSettings(ev);
     settings.unhooked = args[0];
+    settings.circle = format.activeCircle(ev);
     if (!settings.escape) {
         var arena = std.heap.ArenaAllocator.init(ev.allocator);
         defer arena.deinit();
