@@ -578,13 +578,28 @@ a name or with nil and the slot names are the accessor names."
 (defun %struct-slot-initform (slot)
   (if (consp slot) (car (cdr slot)) nil))
 
-(defun %struct-slot-type (slot)
-  "The :type a slot is declared with, or T."
+(defun %struct-slot-option (slot key default)
   (labels ((scan (options)
-             (cond ((null options) t)
-                   ((eq (car options) :type) (car (cdr options)))
+             (cond ((null options) default)
+                   ((eq (car options) key) (car (cdr options)))
                    (t (scan (cdr (cdr options)))))))
-    (if (consp slot) (scan (cdr (cdr slot))) t)))
+    (if (consp slot) (scan (cdr (cdr slot))) default)))
+
+(defun %struct-slot-type (slot)
+  (%struct-slot-option slot :type t))
+
+(defun %struct-slot-read-only (slot)
+  (and (%struct-slot-option slot :read-only nil) t))
+
+(defun %struct-type-check (variable type)
+  (unless (eq type t)
+    (list `(unless (typep ,variable ',type)
+             (error 'type-error :datum ,variable :expected-type ',type)))))
+
+(defun %set-structure-ref-checked (object index new-value type)
+  (unless (typep new-value type)
+    (error 'type-error :datum new-value :expected-type type))
+  (%set-structure-ref object index new-value))
 
 (defun %struct-description (slot)
   "A slot description as (name initform)."
@@ -649,7 +664,8 @@ and has no default taking the slot's initform."
             lambda-list)))
 
 (defun %struct-constructor-form (name constructor descriptions
-                                 &optional (make-form (lambda (variables)
+                                 &optional (make-form (lambda (variables uninitialized)
+                                                        (declare (ignore uninitialized))
                                                         `(%make-structure ',name ,@variables))))
   (destructuring-bind (function-name positional) constructor
     (if (null positional)
@@ -660,7 +676,7 @@ and has no default taking the slot's initform."
                                  `((,(intern (symbol-name (car description)) "KEYWORD") ,variable)
                                    ,(cadr description)))
                                descriptions variables))
-             ,(funcall make-form variables)))
+             ,(funcall make-form variables nil)))
         (let* ((parameters (%struct-lambda-variables (car positional)))
                (variables (mapcar (lambda (description)
                                     (if (member (car description) parameters)
@@ -676,18 +692,29 @@ and has no default taking the slot's initform."
                                       (if (member '&aux (car positional))
                                           others
                                           (cons '&aux others))))
-             ,(funcall make-form variables))))))
+             ,(funcall make-form variables
+                       (mapcan (lambda (item)
+                                 (cond ((symbolp item) (list item))
+                                       ((null (cdr item)) (list (car item)))))
+                               (cdr (member '&aux (car positional))))))))))
 
 (defun %struct-accessors (conc slot-names)
   (mapcar (lambda (slot) (%struct-accessor-name conc slot)) slot-names))
 
-(defun %struct-accessor-forms (accessors index)
+(defun %struct-accessor-forms (accessors types read-only index)
   (if (null accessors)
       nil
-      (list* `(defun ,(car accessors) (%struct) (%structure-ref %struct ,index))
-             `(defsetf ,(car accessors) (%obj) (%new)
-                (list '%set-structure-ref %obj ,index %new))
-             (%struct-accessor-forms (cdr accessors) (+ index 1)))))
+      (append (list `(defun ,(car accessors) (%struct) (%structure-ref %struct ,index)))
+              (cond ((car read-only) nil)
+                    ((eq (car types) t)
+                     (list `(defsetf ,(car accessors) (%obj) (%new)
+                              (list '%set-structure-ref %obj ,index %new))))
+                    (t
+                     (list `(defsetf ,(car accessors) (%obj) (%new)
+                              (list '%set-structure-ref-checked %obj ,index %new
+                                    '',(car types))))))
+              (%struct-accessor-forms (cdr accessors) (cdr types) (cdr read-only)
+                                      (+ index 1)))))
 
 (defun %struct-printer-forms (name options)
   "A print-object method for the :print-function or :print-object option."
@@ -746,10 +773,16 @@ and has no default taking the slot's initform."
                           layout contents)
                 ,made))))))
 
-(defun %typed-defstruct (name options slots)
-  (let* ((representation (%struct-option options :type nil))
+(defun %typed-defstruct (name options slots-and-documentation)
+  (let* ((documentation (and (stringp (car slots-and-documentation))
+                             (car slots-and-documentation)))
+         (slots (if documentation (cdr slots-and-documentation) slots-and-documentation))
+         (representation (%struct-option options :type nil))
          (include (%struct-include options))
          (layout (%typed-struct-layout name options slots include))
+         (read-only-slots (append (and include (get (cadr include) '%structure-read-only-slots))
+                                  (mapcar #'%struct-slot-name
+                                          (remove-if-not #'%struct-slot-read-only slots))))
          (descriptions (mapcar #'cdr (remove :slot layout :key #'car :test-not #'eq)))
          (conc (%struct-conc-name name options))
          (constructors (%struct-constructors name options))
@@ -759,7 +792,8 @@ and has no default taking the slot's initform."
          (predicate (and named (%struct-option options :predicate (%struct-symbol name "-P"))))
          (copier (%struct-option options :copier (%struct-symbol "COPY-" name)))
          (reader (if (eq representation 'list) 'nth 'aref))
-         (make-form (lambda (variables)
+         (make-form (lambda (variables uninitialized)
+                      (declare (ignore uninitialized))
                       (%typed-struct-make-form representation layout variables))))
     (unless (or (eq representation 'list) (eq representation 'vector)
                 (and (consp representation) (eq (car representation) 'vector)))
@@ -774,6 +808,7 @@ and has no default taking the slot's initform."
        (%put ',name '%structure-descriptions ',descriptions)
        (%put ',name '%structure-layout ',layout)
        (%put ',name '%structure-representation ',representation)
+       (%put ',name '%structure-read-only-slots ',read-only-slots)
        ,@(mapcar (lambda (constructor)
                    (%struct-constructor-form name constructor descriptions make-form))
                  constructors)
@@ -793,27 +828,32 @@ and has no default taking the slot's initform."
                      (incf index)
                      (when (eq (car cell) :slot)
                        (let ((accessor (%struct-accessor-name conc (cadr cell))))
-                         (list `(defun ,accessor (%struct)
+                         (cons `(defun ,accessor (%struct)
                                   ,(if (eq reader 'nth)
                                        `(nth ,index %struct)
                                        `(aref %struct ,index)))
-                               `(defsetf ,accessor (%obj) (%new)
-                                  ,(if (eq reader 'nth)
-                                       `(list 'setf (list 'nth ,index %obj) %new)
-                                       `(list 'setf (list 'aref %obj ,index) %new)))))))
+                               (unless (member (cadr cell) read-only-slots)
+                                 (list `(defsetf ,accessor (%obj) (%new)
+                                          ,(if (eq reader 'nth)
+                                               `(list 'setf (list 'nth ,index %obj) %new)
+                                               `(list 'setf (list 'aref %obj ,index) %new)))))))))
                    layout))
+       ,@(when documentation
+           `((setf (documentation ',name 'structure) ,documentation)))
        ',name)))
 
-(defmacro defstruct (name-and-options &rest slots)
+(defmacro defstruct (name-and-options &rest slots-and-documentation)
   (when (and (consp name-and-options)
              (%struct-option (cdr name-and-options) :type nil))
     (%struct-check-options (cdr name-and-options))
     (return-from defstruct
       (%typed-defstruct (car name-and-options) (cdr name-and-options)
-                        (if (stringp (car slots)) (cdr slots) slots))))
+                        slots-and-documentation)))
   (let* ((name (if (consp name-and-options) (car name-and-options) name-and-options))
          (options (if (consp name-and-options) (cdr name-and-options) nil))
-         (slots (if (stringp (car slots)) (cdr slots) slots))
+         (slots (if (stringp (car slots-and-documentation))
+                    (cdr slots-and-documentation)
+                    slots-and-documentation))
          (include (%struct-include options))
          (descriptions (append (%struct-included-descriptions include)
                                (mapcar #'%struct-description slots)))
@@ -822,30 +862,48 @@ and has no default taking the slot's initform."
          (predicate (%struct-option options :predicate (%struct-symbol name "-P")))
          (copier (%struct-option options :copier (%struct-symbol "COPY-" name)))
          (slot-names (mapcar #'car descriptions))
-         (slot-types (append (and include
-                                  (or (get (cadr include) '%structure-slot-types)
-                                      (mapcar (lambda (description) description t)
-                                              (%struct-included-descriptions include))))
-                             (mapcar #'%struct-slot-type slots)))
+         (documentation (and (stringp (car slots-and-documentation))
+                             (car slots-and-documentation)))
+         (inherited-types (and include
+                               (or (get (cadr include) '%structure-slot-types)
+                                   (mapcar (lambda (description) description t)
+                                           (%struct-included-descriptions include)))))
+         (slot-types (append inherited-types (mapcar #'%struct-slot-type slots)))
+         (read-only (append (and include
+                                 (or (get (cadr include) '%structure-slot-read-only)
+                                     (mapcar (lambda (type) type nil) inherited-types)))
+                            (mapcar #'%struct-slot-read-only slots)))
+         (make-form (lambda (variables uninitialized)
+                      `(progn
+                         ,@(mapcan (lambda (variable type)
+                                     (unless (member variable uninitialized)
+                                       (%struct-type-check variable type)))
+                                   variables slot-types)
+                         (%make-structure ',name ,@variables))))
          (accessors (%struct-accessors conc slot-names)))
     (%struct-check-options options)
     `(progn
        (%put ',name '%structure-slots ',slot-names)
        (%put ',name '%structure-descriptions ',descriptions)
        (%put ',name '%structure-slot-types ',slot-types)
+       (%put ',name '%structure-slot-read-only ',read-only)
        (%put ',name '%structure-keyword-constructor
              ',(dolist (constructor constructors)
                  (unless (cadr constructor) (return (car constructor)))))
        (%define-structure-class ',name ',slot-names ',(cadr include))
-       ,@(mapcar (lambda (constructor) (%struct-constructor-form name constructor descriptions))
+       ,@(mapcar (lambda (constructor)
+                   (%struct-constructor-form name constructor descriptions make-form))
                  constructors)
        ,@(when predicate
            (list `(defun ,predicate (%struct)
                     (typep %struct ',name))))
        ,@(when copier
            (list `(defun ,copier (%struct) (%copy-structure %struct))))
-       ,@(%struct-accessor-forms accessors 0)
+       ,@(%struct-accessor-forms accessors slot-types read-only 0)
        ,@(%struct-printer-forms name options)
+       ,@(when documentation
+           `((setf (documentation ',name 'structure) ,documentation)
+             (setf (documentation ',name 'type) ,documentation)))
        ',name)))
 
 ;; What `#S(name slot value ...)` reads as: a structure made by NAME's

@@ -385,3 +385,50 @@ test "typed structure constructors fill slots around the padding and the name" {
     try fx.expectT("(equal (build-row 9) '(nil typed-row 5 9))");
     try fx.expectT("(equalp (make-typed-cells :cell-one 1 :cell-two 2) #(1 2))");
 }
+
+test "a read-only slot has no setf function and setf on its accessor signals an error" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defstruct shelf (label \"\" :read-only t) (count 0 :read-only nil))");
+    _ = try fx.evalStr("(defstruct (corner-shelf (:include shelf)) side)");
+    _ = try fx.evalStr("(defstruct (shelf-row (:type list)) (code 1 :read-only t) aisle)");
+    try fx.expectNil("(fboundp '(setf shelf-label))");
+    try fx.expectT("(handler-case (eval '(setf (shelf-label (make-shelf)) \"A\")) (error () t))");
+    try fx.expectT("(handler-case (eval '(setf (corner-shelf-label (make-corner-shelf)) \"A\")) (error () t))");
+    try fx.expectT("(handler-case (eval '(setf (shelf-row-code (make-shelf-row)) 2)) (error () t))");
+    try fx.expectFix("(let ((s (make-shelf))) (setf (shelf-count s) 4) (shelf-count s))", 4);
+    try fx.expectFix("(let ((r (make-shelf-row))) (setf (shelf-row-aisle r) 9) (shelf-row-aisle r))", 9);
+}
+
+test "a slot type is checked by the constructor and by setf on the accessor" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defstruct bin (qty 0 :type integer) label)");
+    _ = try fx.evalStr("(defstruct (small-bin (:include bin) (:constructor build-small-bin (qty))))");
+    try fx.expectT("(handler-case (make-bin :qty \"many\") (type-error (c) (and (equal (type-error-datum c) \"many\") (eq (type-error-expected-type c) 'integer))))");
+    try fx.expectT("(handler-case (build-small-bin 1.5) (type-error () t))");
+    try fx.expectT("(handler-case (setf (bin-qty (make-bin)) :lots) (type-error () t))");
+    try fx.expectFix("(let ((b (make-bin :qty 2 :label \"bolts\"))) (setf (bin-qty b) 5) (bin-qty b))", 5);
+}
+
+test "a boa aux variable with no value leaves a typed slot unchecked until it is set" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defstruct (tray (:constructor open-tray (&aux label (count 1)))) label (count 0 :type integer))");
+    _ = try fx.evalStr("(defstruct (deep-tray (:constructor open-deep-tray (&aux count))) (count 0 :type integer))");
+    try fx.expectFix("(tray-count (open-tray))", 1);
+    try fx.expectFix("(let ((tray (open-deep-tray))) (setf (deep-tray-count tray) 10) (deep-tray-count tray))", 10);
+}
+
+test "a defstruct docstring is the structure and type documentation" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defstruct crate \"A shipping crate.\" weight)");
+    _ = try fx.evalStr("(defstruct (crate-row (:type vector)) \"A crate as a vector.\" weight)");
+    _ = try fx.evalStr("(defstruct pallet weight)");
+    try fx.expectT("(equal (documentation 'crate 'structure) \"A shipping crate.\")");
+    try fx.expectT("(equal (documentation 'crate 'type) \"A shipping crate.\")");
+    try fx.expectT("(equal (documentation 'crate-row 'structure) \"A crate as a vector.\")");
+    try fx.expectNil("(documentation 'pallet 'structure)");
+    try fx.expectFix("(crate-weight (make-crate :weight 40))", 40);
+}

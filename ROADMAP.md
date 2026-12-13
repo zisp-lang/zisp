@@ -836,10 +836,10 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.5.3. `*print-circle*` does not follow structure slots: a node whose `next` slot holds itself prints nested `#S(NODE ...)` down to `#<deep>`, and a structure shared through a slot gets no label. Acceptance: it prints `#1=#S(NODE :VALUE 1 :NEXT #1#)`
   - [x] 13.5.4. `*print-radix*` puts no marker on a ratio in base ten: `1/3` prints as `1/3`. Acceptance: it prints `#10r1/3`
   - [x] 13.5.5. When `*print-lines*` cuts output off, the last line keeps its trailing blank before ` ..`, as in `BETA  ..`. Acceptance: one space precedes ` ..`
-- [ ] 13.6. Structures
-  - [ ] 13.6.1. A `:read-only` slot can be written with `setf` on its accessor. Acceptance: there is no `setf` function for it, and the `setf` signals an error
-  - [ ] 13.6.2. A slot `:type` is not checked: `(make-bin :qty "many")` is accepted for an `integer` slot. Acceptance: at the default safety it signals `type-error`
-  - [ ] 13.6.3. `(documentation 'bin 'structure)` returns NIL when the `defstruct` has a docstring. Acceptance: it returns the docstring
+- [x] 13.6. Structures
+  - [x] 13.6.1. A `:read-only` slot can be written with `setf` on its accessor. Acceptance: there is no `setf` function for it, and the `setf` signals an error
+  - [x] 13.6.2. A slot `:type` is not checked: `(make-bin :qty "many")` is accepted for an `integer` slot. Acceptance: at the default safety it signals `type-error`
+  - [x] 13.6.3. `(documentation 'bin 'structure)` returns NIL when the `defstruct` has a docstring. Acceptance: it returns the docstring
 - [ ] 13.7. Streams and files
   - [ ] 13.7.1. Opening an existing file for output with no `:if-exists` supersedes it. Acceptance: the default is `:error`, as the standard specifies for a pathname with no version
   - [ ] 13.7.2. `(close out :abort t)` leaves a new output file on disk with its partial contents. Acceptance: a file the stream created is removed
