@@ -145,6 +145,10 @@ pub const Reader = struct {
     /// its input.
     stream: ?Value = null,
     stream_base: usize = 0,
+    /// The echo stream `stream` was reached through, which writes what
+    /// the read consumes past the first `echo_skip` bytes of the source.
+    echo: ?Value = null,
+    echo_skip: usize = 0,
     /// Whether `stream` was opened by this reader for a macro function,
     /// rather than handed to it.
     opened_stream: bool = false,

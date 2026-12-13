@@ -840,15 +840,15 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.6.1. A `:read-only` slot can be written with `setf` on its accessor. Acceptance: there is no `setf` function for it, and the `setf` signals an error
   - [x] 13.6.2. A slot `:type` is not checked: `(make-bin :qty "many")` is accepted for an `integer` slot. Acceptance: at the default safety it signals `type-error`
   - [x] 13.6.3. `(documentation 'bin 'structure)` returns NIL when the `defstruct` has a docstring. Acceptance: it returns the docstring
-- [ ] 13.7. Streams and files
-  - [ ] 13.7.1. Opening an existing file for output with no `:if-exists` supersedes it. Acceptance: the default is `:error`, as the standard specifies for a pathname with no version
-  - [ ] 13.7.2. `(close out :abort t)` leaves a new output file on disk with its partial contents. Acceptance: a file the stream created is removed
-  - [ ] 13.7.3. `read-char` and `read-line` on an `(unsigned-byte 8)` stream return characters. Acceptance: they signal an error
-  - [ ] 13.7.4. `(read-byte in)` on a character stream reports `#<stream> is not of type STREAM.` Acceptance: the report says the stream is not a binary input stream
-  - [ ] 13.7.5. Invalid UTF-8 input decodes as Latin-1 without an error: bytes `104 105 255 10` read back as `"hiÿ"`. Acceptance: reading it signals a decoding error
-  - [ ] 13.7.6. `read` on an echo stream does not echo, where `read-char` and `read-line` do. Acceptance: `read` echoes the characters it consumes
-  - [ ] 13.7.7. `(logical-pathname-translations "SYS")` signals `file-error`. Acceptance: a `SYS` host is defined
-  - [ ] 13.7.8. `compile-file` on a file with a literal hash table (through `#.`) writes a text fasl containing `#<heap-object ...>` that fails to load with `reader-error`. Acceptance: the fasl loads and the table has the same entries
+- [x] 13.7. Streams and files
+  - [x] 13.7.1. Opening an existing file for output with no `:if-exists` supersedes it. Acceptance: the default is `:error`, as the standard specifies for a pathname with no version
+  - [x] 13.7.2. `(close out :abort t)` leaves a new output file on disk with its partial contents. Acceptance: a file the stream created is removed
+  - [x] 13.7.3. `read-char` and `read-line` on an `(unsigned-byte 8)` stream return characters. Acceptance: they signal an error
+  - [x] 13.7.4. `(read-byte in)` on a character stream reports `#<stream> is not of type STREAM.` Acceptance: the report says the stream is not a binary input stream
+  - [x] 13.7.5. Invalid UTF-8 input decodes as Latin-1 without an error: bytes `104 105 255 10` read back as `"hiÿ"`. Acceptance: reading it signals a decoding error
+  - [x] 13.7.6. `read` on an echo stream does not echo, where `read-char` and `read-line` do. Acceptance: `read` echoes the characters it consumes
+  - [x] 13.7.7. `(logical-pathname-translations "SYS")` signals `file-error`. Acceptance: a `SYS` host is defined
+  - [x] 13.7.8. `compile-file` on a file with a literal hash table (through `#.`) writes a text fasl containing `#<heap-object ...>` that fails to load with `reader-error`. Acceptance: the fasl loads and the table has the same entries
 - [ ] 13.8. EXT and the collector
   - [ ] 13.8.1. With `*gc-verbose*` set, a collection that ends with more live bytes than it started with prints a wrapped reclaimed figure, such as `18446744073709466584 reclaimed`, from `before - live_bytes` in `src/eval/collect.zig`. Acceptance: the figure is never negative or wrapped
   - [ ] 13.8.2. `(ext:save-image #p"stock.zimg")` signals `type-error`. Acceptance: it takes a pathname designator

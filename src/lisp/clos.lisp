@@ -2856,7 +2856,8 @@ finds under NAME after it was renamed is not, and a new class is made."
 (defvar *%deferred-initializations* nil)
 
 (defun %needs-load-form-p (object)
-  (or (typep object 'standard-object)
+  (or (hash-table-p object)
+      (typep object 'standard-object)
       (typep object 'structure-object)
       (typep object 'condition)
       (and (pathnamep object) (pathname-version object))
@@ -2866,8 +2867,14 @@ finds under NAME after it was renamed is not, and a new class is made."
   "The creation and initialization forms of OBJECT. A pathname's version
 does not print, so the pathname is made from its components. An array of
 element type nil prints as one of element type t, and holds no elements,
-so it is made from its shape."
-  (cond ((pathnamep object)
+so it is made from its shape. A hash table is made empty and then filled."
+  (cond ((hash-table-p object)
+         (let ((contents nil))
+           (maphash (lambda (key value) (push key contents) (push value contents)) object)
+           (values `(make-hash-table :test ',(hash-table-test object)
+                                     :size ,(hash-table-size object))
+                   `(%fill-hash-table ,object ',(nreverse contents)))))
+        ((pathnamep object)
          `(make-pathname :host ',(pathname-host object)
                          :device ',(pathname-device object)
                          :directory ',(pathname-directory object)
@@ -2880,6 +2887,11 @@ so it is made from its shape."
                       :fill-pointer ',(and (array-has-fill-pointer-p object)
                                            (fill-pointer object))))
         (t (make-load-form object))))
+
+(defun %fill-hash-table (table contents)
+  (do ((rest contents (cddr rest)))
+      ((null rest) table)
+    (setf (gethash (car rest) table) (cadr rest))))
 
 (defun %tree-contains-p (tree object)
   (let ((seen (make-hash-table :test #'eq)))

@@ -83,6 +83,27 @@ pub fn setStartingDefaults(ev: *Evaluator) Error!void {
     const text = try std.fmt.allocPrint(ev.heap.allocator, "{s}/", .{std.mem.trimEnd(u8, directory, "/")});
     const defaults = try ev.interner.intern("*DEFAULT-PATHNAME-DEFAULTS*");
     symbol_mod.symbol(defaults).value_cell = try ev.heap.allocPathname(try parseText(ev, text));
+    try defineSystemHost(ev, io);
+}
+
+/// The `SYS` logical host, whose pathnames are under the directory that
+/// holds the directory of the running executable: `zig-out/` for
+/// `zig-out/bin/zisp`.
+fn defineSystemHost(ev: *Evaluator, io: std.Io) Error!void {
+    const executable_directory = std.process.executableDirPathAlloc(io, ev.heap.allocator) catch |e| switch (e) {
+        error.OutOfMemory => return Error.OutOfMemory,
+        else => return,
+    };
+    const prefix = std.fs.path.dirname(executable_directory) orelse executable_directory;
+    const target = try std.fmt.allocPrint(ev.heap.allocator, "{s}/**/*.*", .{std.mem.trimEnd(u8, prefix, "/")});
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(try ev.heap.allocString("SYS"));
+    try held.push(try ev.heap.allocString("SYS:**;*.*.*"));
+    try held.push(try ev.heap.allocString(target));
+    try held.push(try ev.heap.list(held.items()[1..3]));
+    try held.push(try ev.heap.list(held.items()[3..4]));
+    _ = try setLogicalPathnameTranslationsFn(@ptrCast(ev), &.{ held.items()[0], held.items()[4] });
 }
 
 fn isString(v: Value) bool {

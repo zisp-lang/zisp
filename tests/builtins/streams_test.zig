@@ -309,6 +309,72 @@ test "if-exists :error signals and nil returns nil" {
     try testing.expectEqualStrings("old", try fx.readFile("e.txt"));
 }
 
+test "an existing file opened for output without if-exists is an error unless its version is newest" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.writeFile("kept.txt", "old");
+    try fx.expectErr(Error.FileError, try fx.fill("(open \"{s}\" :direction :output)", "kept.txt"));
+    try fx.expectErr(Error.FileError, try fx.fill("(open \"{s}\" :direction :io)", "kept.txt"));
+    try testing.expectEqualStrings("old", try fx.readFile("kept.txt"));
+    _ = try fx.evalWithPath(
+        "(with-open-file (s (make-pathname :version :newest :defaults \"{s}\") :direction :output) (write-string \"new\" s))",
+        "kept.txt",
+    );
+    try testing.expectEqualStrings("new", try fx.readFile("kept.txt"));
+}
+
+// --- closing with :abort ---
+
+test "closing with abort removes a file the stream made" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectNil(try fx.fill(
+        \\(let ((s (open "{s}" :direction :output)))
+        \\  (write-string "partial" s)
+        \\  (finish-output s)
+        \\  (close s :abort t)
+        \\  (probe-file (pathname s)))
+    , "made.txt"));
+}
+
+test "closing with abort leaves an existing file as it was" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.writeFile("kept.txt", "old");
+    _ = try fx.evalWithPath(
+        "(let ((s (open \"{s}\" :direction :output :if-exists :supersede))) (write-string \"new\" s) (close s :abort t))",
+        "kept.txt",
+    );
+    try testing.expectEqualStrings("old", try fx.readFile("kept.txt"));
+    _ = try fx.evalWithPath(
+        "(let ((s (open \"{s}\" :direction :output :if-exists :rename-and-delete))) (write-string \"new\" s) (close s :abort t))",
+        "kept.txt",
+    );
+    try testing.expectEqualStrings("old", try fx.readFile("kept.txt"));
+    try testing.expectError(error.FileNotFound, fx.readFile("kept.txt.bak"));
+}
+
+test "with-open-file aborts a new output file when its body exits with an error" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectNil(try fx.fill(
+        \\(let ((name "{s}"))
+        \\  (handler-case (with-open-file (s name :direction :output)
+        \\                  (write-string "partial" s)
+        \\                  (error "stopped"))
+        \\    (error () nil))
+        \\  (probe-file name))
+    , "stopped.txt"));
+}
+
+test "close takes only an abort keyword" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectT("(close (make-string-output-stream) :abort nil)");
+    try fx.expectErr(Error.WrongArgCount, "(close (make-string-output-stream) :abort)");
+    try fx.expectErr(Error.ProgramError, "(close (make-string-output-stream) :force t)");
+}
+
 // --- the if-does-not-exist matrix ---
 
 test "a missing file opens for probing as nil" {
@@ -441,7 +507,77 @@ test "a character past latin-1 will not fit a latin-1 stream" {
     ));
 }
 
+test "bytes that are not utf-8 signal a decoding error" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.writeFile("bad.txt", "hi\xff\n");
+    try fx.writeFile("cut.txt", "hi\xe6\x97");
+    try fx.expectT(try fx.fill(
+        \\(with-open-file (s "{s}")
+        \\  (handler-case (read-line s)
+        \\    (ext:decoding-error (c)
+        \\      (and (eq (stream-error-stream c) s)
+        \\           (typep c 'stream-error)
+        \\           (search "Byte 255 at position 2" (princ-to-string c))
+        \\           (equal (read-line s) "")))))
+    , "bad.txt"));
+    try fx.expectT(try fx.fill(
+        "(with-open-file (s \"{s}\") (read-char s) (read-char s) (handler-case (peek-char nil s) (ext:decoding-error () t)))",
+        "cut.txt",
+    ));
+    try fx.expectT(try fx.fill(
+        "(with-open-file (s \"{s}\" :external-format :latin-1) (equal (read-line s) (coerce (list #\\h #\\i (code-char 255)) 'string)))",
+        "bad.txt",
+    ));
+}
+
+test "character operations on a byte stream and byte operations on a character stream signal type errors" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.writeFile("data.bin", "ok\n");
+    const checks = [_][]const u8{
+        "(with-open-file (s \"{s}\" :element-type '(unsigned-byte 8)) (handler-case (read-char s) (type-error (c) (search \"is not a character input stream\" (princ-to-string c)))))",
+        "(with-open-file (s \"{s}\" :element-type '(unsigned-byte 8)) (handler-case (read-line s) (type-error () t)))",
+        "(with-open-file (s \"{s}\" :element-type '(signed-byte 8)) (handler-case (peek-char nil s) (type-error () t)))",
+        "(with-open-file (s \"{s}\") (handler-case (read-byte s) (type-error (c) (search \"is not a binary input stream\" (princ-to-string c)))))",
+    };
+    inline for (checks) |check| {
+        try testing.expect(!(try fx.evalStr(try fx.fill(check, "data.bin"))).equalsRaw(value.NIL));
+    }
+    try testing.expect(!(try fx.evalStr("(handler-case (write-byte 1 (make-string-output-stream)) (type-error (c) (search \"is not a binary output stream\" (princ-to-string c))))")).equalsRaw(value.NIL));
+}
+
 // --- characters ---
+
+test "read through an echo stream echoes what it consumes" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectT(
+        \\(let* ((out (make-string-output-stream))
+        \\       (s (make-echo-stream (make-string-input-stream "(a b) c d") out)))
+        \\  (and (equal (read s) '(a b))
+        \\       (equal (get-output-stream-string out) "(a b)")
+        \\       (eq (read s) 'c)
+        \\       (equal (get-output-stream-string out) " c ")
+        \\       (char= (read-char s) #\d)
+        \\       (equal (get-output-stream-string out) "d")))
+    );
+    try fx.expectT(
+        \\(let* ((out (make-string-output-stream))
+        \\       (s (make-echo-stream (make-string-input-stream "xy 1 2)") out)))
+        \\  (unread-char (read-char s) s)
+        \\  (and (eq (read s) 'xy)
+        \\       (equal (get-output-stream-string out) "xy ")
+        \\       (equal (read-delimited-list #\) s) '(1 2))
+        \\       (equal (get-output-stream-string out) "1 2)")))
+    );
+    try fx.expectT(
+        \\(let* ((out (make-string-output-stream))
+        \\       (s (make-echo-stream (make-string-input-stream "(a") out)))
+        \\  (and (handler-case (read s) (end-of-file () t))
+        \\       (equal (get-output-stream-string out) "(a")))
+    );
+}
 
 test "read-char, peek-char and unread-char walk a stream" {
     const fx = try newFx();

@@ -894,3 +894,30 @@ test "compile-file-pathname keeps the directory the output file names" {
         \\       "out/other.zfasl")
     )).equalsRaw(value.T));
 }
+
+test "a literal hash table in a compiled file loads with its test and entries" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "stock.lisp",
+        .data =
+        \\(defparameter *stock*
+        \\  #.(let ((table (make-hash-table :test 'equal)))
+        \\      (setf (gethash "bolts" table) 40
+        \\            (gethash "nuts" table) (make-hash-table))
+        \\      table))
+        ,
+    });
+    const compile_form = try std.fmt.allocPrint(testing.allocator, "(load (compile-file \".zig-cache/tmp/{s}/stock.lisp\"))", .{tmp.sub_path});
+    defer testing.allocator.free(compile_form);
+    _ = try fx.evalStr(compile_form);
+    try testing.expect((try fx.evalStr(
+        \\(and (eq (hash-table-test *stock*) 'equal)
+        \\     (= (hash-table-count *stock*) 2)
+        \\     (eql (gethash "bolts" *stock*) 40)
+        \\     (hash-table-p (gethash "nuts" *stock*)))
+    )).equalsRaw(value.T));
+}

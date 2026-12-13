@@ -191,6 +191,10 @@ pub const StreamDirection = enum(u8) { input, output, io, probe };
 /// What a stream's elements are. An integer element is `byte_bits` wide.
 pub const StreamElement = enum(u8) { character, unsigned_byte, signed_byte, base_char, nil };
 
+/// Whether an output file stream made its file, renamed the one that was
+/// there, or writes over the one that was there.
+pub const FileOpening = enum(u8) { kept, created, renamed };
+
 /// How characters are encoded in a file stream's bytes.
 pub const ExternalFormat = enum(u8) { utf8, latin1 };
 
@@ -218,6 +222,8 @@ pub const HeapStream = struct {
     pending: ?u21,
     /// Set when the file this stream renamed should be removed on close.
     delete_on_close: Value,
+    /// What opening an output file did to it, which `close :abort t` undoes.
+    file_opening: FileOpening = .kept,
     /// Recorded layout tokens, for a pretty stream. The text they refer
     /// to lives in `output`, so a token holds an offset and a length
     /// rather than a slice that reallocation could invalidate.

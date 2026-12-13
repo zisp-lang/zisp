@@ -46,6 +46,13 @@ test "the default pathname starts as the absolute current directory" {
     try testing.expectEqualStrings("(:ABSOLUTE NIL T)\n", h.output());
 }
 
+test "the SYS logical host names files under the directory above the executable's" {
+    const h = try newHarness();
+    defer h.deinit(testing.allocator);
+    try h.run("(let ((p (translate-logical-pathname \"SYS:BIN;ZISP\"))) (list (length (logical-pathname-translations \"SYS\")) (first (pathname-directory p)) (car (last (pathname-directory p))) (pathname-name p)))");
+    try testing.expectEqualStrings("(1 :ABSOLUTE \"bin\" \"zisp\")\n", h.output());
+}
+
 test "a session with no io starts with an empty default pathname" {
     var aw = std.Io.Writer.Allocating.init(testing.allocator);
     defer aw.deinit();

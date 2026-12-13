@@ -46,6 +46,7 @@ pub const NativeError = error{
     PackageError,
     StackExhausted,
     FaslVersion,
+    DecodingError,
 } || std.mem.Allocator.Error || std.Io.Writer.Error;
 
 /// How many arguments a function takes: the required ones, then the

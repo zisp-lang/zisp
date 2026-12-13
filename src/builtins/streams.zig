@@ -30,6 +30,7 @@ fn evaluator(p: *anyopaque) *Evaluator {
 }
 
 pub fn registerStreams(ev: *Evaluator) !void {
+    _ = try ev.interner.internExtension("DECODING-ERROR");
     if (fs.available) {
         _ = try ev.defineNative("%OPEN", &openFn);
         _ = try ev.defineNative("FILE-LENGTH", &fileLengthFn);
@@ -255,7 +256,7 @@ fn designatorMismatch(ev: *Evaluator, v: Value) Error {
     return Error.TypeError;
 }
 
-fn designated(ev: *Evaluator, given: ?Value, side: Side) Error!*Stream {
+pub fn designated(ev: *Evaluator, given: ?Value, side: Side) Error!*Stream {
     const v = given orelse value.NIL;
     if (heap.isStream(v)) return heap.asStream(v);
     const name = if (v.equalsRaw(value.T))
@@ -476,7 +477,7 @@ fn openFn(p: *anyopaque, args: []const Value) Error!Value {
         if (missing.equalsRaw(value.NIL)) return value.NIL;
         if (!try keywordIs(ev, missing, "CREATE")) return Error.TypeError;
     } else if (options.direction == .output or options.direction == .io) {
-        const clash = options.if_exists orelse try ev.interner.internKeyword("NEW-VERSION");
+        const clash = options.if_exists orelse try defaultIfExists(ev, args[0]);
         if (try keywordIs(ev, clash, "ERROR")) return pathnames.fileFailure(ev, args[0]);
         if (clash.equalsRaw(value.NIL)) return value.NIL;
     }
@@ -496,9 +497,18 @@ fn openFn(p: *anyopaque, args: []const Value) Error!Value {
         return ev.heap.allocStream(stream);
     }
     if (options.direction == .output or options.direction == .io) {
+        if (existing == null) stream.file_opening = .created;
         try prepareOutput(ev, &stream, path, existing, options);
     }
     return ev.heap.allocStream(stream);
+}
+
+/// `:new-version` for a pathname whose version is `:newest`, otherwise
+/// `:error`. The version is the one given, before merging fills it in.
+fn defaultIfExists(ev: *Evaluator, designator: Value) Error!Value {
+    const version = heap.asPathname(try pathnames.pathnameOf(ev, designator)).version;
+    const newest = try keywordIs(ev, version, "NEWEST");
+    return ev.interner.internKeyword(if (newest) "NEW-VERSION" else "ERROR");
 }
 
 fn defaultIfMissing(ev: *Evaluator, options: OpenOptions) Error!Value {
@@ -541,6 +551,7 @@ fn prepareOutput(
         const backup = try std.fmt.allocPrint(ev.heap.allocator, "{s}.bak", .{path});
         const io = ev.io orelse return Error.FileError;
         try fs.rename(io, path, backup);
+        stream.file_opening = .renamed;
         if (try keywordIs(ev, clash, "RENAME-AND-DELETE")) {
             stream.delete_on_close = try ev.heap.allocString(backup);
         }
@@ -555,6 +566,7 @@ fn prepareOutput(
 fn closeFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len < 1) return Error.WrongArgCount;
+    const abort = try closeAbort(ev, args[1..]);
     const s = try expectStream(ev, args[0]);
     if (!s.is_open) return value.NIL;
     s.is_open = false;
@@ -563,12 +575,42 @@ fn closeFn(p: *anyopaque, args: []const Value) Error!Value {
     var held = ev.heap.protect();
     defer held.close();
     try held.push(args[0]);
-    if (s.direction == .output or s.direction == .io) try writeBack(ev, held.items()[0]);
+    const writing = s.direction == .output or s.direction == .io;
+    if (writing and abort) return abandonOutput(ev, held.items()[0]);
+    if (writing) try writeBack(ev, held.items()[0]);
     const closed = heap.asStream(held.items()[0]);
     if (heap.isString(closed.delete_on_close)) {
         const io = ev.io orelse return Error.FileError;
         const backup = try heap.stringUtf8Alloc(ev.heap.allocator, closed.delete_on_close);
         fs.deleteFile(io, backup) catch {};
+    }
+    return value.T;
+}
+
+/// The `:abort` argument to `close`, the only keyword it takes.
+fn closeAbort(ev: *Evaluator, options: []const Value) Error!bool {
+    if (options.len % 2 != 0) return Error.WrongArgCount;
+    var abort: ?bool = null;
+    var i: usize = 0;
+    while (i < options.len) : (i += 2) {
+        if (!try keywordIs(ev, options[i], "ABORT")) return Error.ProgramError;
+        if (abort == null) abort = !options[i + 1].equalsRaw(value.NIL);
+    }
+    return abort orelse false;
+}
+
+/// Leave the file as it was before the stream was opened: a file the
+/// stream made is removed, and one it renamed is moved back.
+fn abandonOutput(ev: *Evaluator, stream: Value) Error!Value {
+    const io = ev.io orelse return Error.FileError;
+    const path = try pathnames.hostNamestring(ev, heap.asStream(stream).path);
+    switch (heap.asStream(stream).file_opening) {
+        .kept => {},
+        .created => fs.deleteFile(io, path) catch {},
+        .renamed => {
+            const backup = try std.fmt.allocPrint(ev.heap.allocator, "{s}.bak", .{path});
+            try fs.rename(io, backup, path);
+        },
     }
     return value.T;
 }
@@ -819,7 +861,7 @@ fn consoleDrained(ev: *Evaluator, s: *Stream) bool {
 
 /// The next character, decoding the stream's external format. Null at the
 /// end of the input.
-fn nextChar(s: *Stream) ?u21 {
+fn nextChar(ev: *Evaluator, s: *Stream) Error!?u21 {
     if (s.pending) |c| {
         s.pending = null;
         return c;
@@ -830,20 +872,52 @@ fn nextChar(s: *Stream) ?u21 {
         s.position += 1;
         return byte;
     }
-    const width = std.unicode.utf8ByteSequenceLength(byte) catch {
-        s.position += 1;
-        return byte;
-    };
-    if (s.position + width > s.input.len) {
-        s.position += 1;
-        return byte;
-    }
-    const decoded = std.unicode.utf8Decode(s.input[s.position .. s.position + width]) catch {
-        s.position += 1;
-        return byte;
-    };
+    const width = std.unicode.utf8ByteSequenceLength(byte) catch return notUtf8(ev, s);
+    if (s.position + width > s.input.len) return notUtf8(ev, s);
+    const decoded = std.unicode.utf8Decode(s.input[s.position .. s.position + width]) catch return notUtf8(ev, s);
     s.position += width;
     return decoded;
+}
+
+/// The byte at the read position does not start a UTF-8 character. It is
+/// passed over, so reading on goes past it.
+fn notUtf8(ev: *Evaluator, s: *Stream) Error {
+    const stream = Value.fromHeapAddr(@intFromPtr(s));
+    const byte = Value.fromFixnum(s.input[s.position]);
+    const at = Value.fromFixnum(@intCast(s.position));
+    s.position += 1;
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(byte);
+    try held.push(at);
+    try held.push(stream);
+    ev.noteReport("Byte ~D at position ~D of ~S does not start a UTF-8 character.", held.items());
+    ev.error_stream = held.items()[2];
+    return Error.DecodingError;
+}
+
+/// A character operation on a stream whose elements are integers.
+fn expectCharacters(ev: *Evaluator, s: *Stream, direction: []const u8) Error!void {
+    if (s.element != .unsigned_byte and s.element != .signed_byte) return;
+    const stream = Value.fromHeapAddr(@intFromPtr(s));
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(stream);
+    try held.push(try ev.heap.allocString(direction));
+    ev.noteReport("~S is not a character ~A stream.", held.items());
+    return ev.typeMismatch(held.items()[0], "STREAM");
+}
+
+/// A byte operation on a stream whose elements are characters.
+fn expectBytes(ev: *Evaluator, s: *Stream, direction: []const u8) Error!void {
+    if (s.element == .unsigned_byte or s.element == .signed_byte) return;
+    const stream = Value.fromHeapAddr(@intFromPtr(s));
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(stream);
+    try held.push(try ev.heap.allocString(direction));
+    ev.noteReport("~S is not a binary ~A stream.", held.items());
+    return ev.typeMismatch(held.items()[0], "STREAM");
 }
 
 /// The three trailing arguments the reading operations share:
@@ -919,10 +993,11 @@ fn readChar(ev: *Evaluator, s: *Stream) Error!?u21 {
             return null;
         },
         else => {
+            try expectCharacters(ev, s, "input");
             if (consoleDrained(ev, s)) _ = try fillConsole(ev, s);
             syncRead(s);
             defer syncWrite(s);
-            return nextChar(s);
+            return nextChar(ev, s);
         },
     }
 }
@@ -941,6 +1016,7 @@ fn peekChar(ev: *Evaluator, s: *Stream) Error!?u21 {
             return null;
         },
         else => {
+            try expectCharacters(ev, s, "input");
             if (consoleDrained(ev, s)) _ = try fillConsole(ev, s);
             syncRead(s);
             const before = s.position;
@@ -949,7 +1025,7 @@ fn peekChar(ev: *Evaluator, s: *Stream) Error!?u21 {
                 s.position = before;
                 s.pending = pending;
             }
-            return nextChar(s);
+            return nextChar(ev, s);
         },
     }
 }
@@ -1179,9 +1255,7 @@ fn readElement(ev: *Evaluator, s: *Stream) Error!?Value {
             return null;
         },
         else => {
-            if (s.element != .unsigned_byte and s.element != .signed_byte) {
-                return ev.typeMismatch(Value.fromHeapAddr(@intFromPtr(s)), "STREAM");
-            }
+            try expectBytes(ev, s, "input");
             syncRead(s);
             const width = elementWidth(s);
             if (s.position + width > s.input.len) return null;
@@ -1226,9 +1300,7 @@ fn writeElement(ev: *Evaluator, s: *Stream, element: Value) Error!void {
         },
         else => {},
     }
-    if (s.element != .unsigned_byte and s.element != .signed_byte) {
-        return ev.typeMismatch(Value.fromHeapAddr(@intFromPtr(s)), "STREAM");
-    }
+    try expectBytes(ev, s, "output");
     const signedness: std.builtin.Signedness = if (s.element == .signed_byte) .signed else .unsigned;
     var scratch: bignum.Scratch = .{};
     if (!bignum.isInteger(element) or !scratch.view(element).fitsInTwosComp(signedness, s.byte_bits)) {

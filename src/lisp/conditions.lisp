@@ -114,12 +114,12 @@ whether there was one."
   (:report (lambda (condition stream)
              ;; A native that rejected an argument without saying which
              ;; leaves both slots nil.
-             (if (or (type-error-datum condition) (type-error-expected-type condition))
-                 (format stream "~S is not of type ~S."
-                         (type-error-datum condition)
-                         (type-error-expected-type condition))
-                 (unless (%write-native-report condition stream)
-                   (format stream "An argument is not of the type the function needs."))))))
+             (cond ((%write-native-report condition stream))
+                   ((or (type-error-datum condition) (type-error-expected-type condition))
+                    (format stream "~S is not of type ~S."
+                            (type-error-datum condition)
+                            (type-error-expected-type condition)))
+                   (t (format stream "An argument is not of the type the function needs."))))))
 
 (define-condition simple-type-error (simple-condition type-error) ())
 
@@ -202,6 +202,9 @@ whether there was one."
 
 (define-condition parse-error (error) ())
 (define-condition reader-error (parse-error stream-error) ())
+
+;; Bytes on a character stream that are not in its external format.
+(define-condition ext:decoding-error (stream-error) ())
 
 (define-condition print-not-readable (error)
   ((object :initarg :object :reader print-not-readable-object))
@@ -469,7 +472,8 @@ or `warn`, the restarts are associated with the condition it signals."
     (:|PackageError| . package-error)
     (:|OutOfMemory| . storage-condition)
     (:|StackExhausted| . storage-condition)
-    (:|FaslVersion| . ext:fasl-version-error)))
+    (:|FaslVersion| . ext:fasl-version-error)
+    (:|DecodingError| . ext:decoding-error)))
 
 (defun %native-condition-initargs (type caught)
   "The slots a condition standing for a native failure can be given. What

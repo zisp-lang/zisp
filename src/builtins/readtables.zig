@@ -359,20 +359,37 @@ fn setSyntaxFromCharFn(p: *anyopaque, args: []const Value) Error!Value {
 /// `source` is where the reader keeps its place, and the stream is moved
 /// past what was read by `finishOnStream`.
 pub fn onStream(ev: *Evaluator, given: ?Value, source: *Source) Error!Reader {
+    const outer = try streams.designated(ev, given, .input);
     const s = try streams.streamOf(ev, given, .input);
     try streams.expectInput(s);
-    if (s.pending) |c| {
-        // A character handed back by `unread-char` came off the input,
-        // so it is read again from there.
-        s.position -= std.unicode.utf8CodepointSequenceLength(c) catch 1;
-        s.pending = null;
+    var echo_skip: usize = 0;
+    // A character handed back by `unread-char` came off the input, so it
+    // is read again from there. An echo stream has already echoed it.
+    const handed_back = if (outer.kind == .echo) outer else s;
+    if (handed_back.pending) |c| {
+        const width = std.unicode.utf8CodepointSequenceLength(c) catch 1;
+        s.position -= width;
+        handed_back.pending = null;
+        if (outer.kind == .echo) echo_skip = width;
     }
     source.* = Source.init(s.input[s.position..]);
     var rd = Reader.init(source, ev.heap, ev.interner);
     rd.stream = Value.fromHeapAddr(@intFromPtr(s));
     rd.stream_base = s.position;
+    if (outer.kind == .echo) {
+        rd.echo = Value.fromHeapAddr(@intFromPtr(outer));
+        rd.echo_skip = echo_skip;
+    }
     install(ev, &rd);
     return rd;
+}
+
+/// Write what a read consumed to the output of the echo stream it was
+/// reading through.
+fn echoConsumed(ev: *Evaluator, rd: *Reader, echo: Value) Error!void {
+    if (echo.equalsRaw(value.NIL) or rd.source.idx <= rd.echo_skip) return;
+    const target = heap.asStream(heap.asStream(echo).target);
+    try streams.emitBytes(ev, target, rd.source.src[rd.echo_skip..rd.source.idx]);
 }
 
 /// When the console ran out partway through a form, or before one began,
@@ -385,11 +402,15 @@ fn readMore(ev: *Evaluator, rd: *Reader) Error!bool {
     const preserve = rd.preserve_whitespace;
     const recursive = rd.recursive;
     const stream = rd.stream;
+    const echo = rd.echo;
+    const echo_skip = rd.echo_skip;
     rd.source.* = Source.init(s.input[s.position..]);
     rd.* = Reader.init(rd.source, ev.heap, ev.interner);
     rd.preserve_whitespace = preserve;
     rd.recursive = recursive;
     rd.stream = stream;
+    rd.echo = echo;
+    rd.echo_skip = echo_skip;
     rd.stream_base = s.position;
     install(ev, rd);
     return true;
@@ -412,8 +433,10 @@ fn readFrom(ev: *Evaluator, rd: *Reader) Error!?Value {
     var held = ev.heap.protect();
     defer held.close();
     try held.push(rd.stream.?);
+    try held.push(rd.echo orelse value.NIL);
     const form = readRefilling(ev, rd) catch |e| {
         finishOnStream(rd);
+        try echoConsumed(ev, rd, held.items()[1]);
         // What follows a form a person typed that will not read cannot be
         // told apart from the rest of it, so the line is given up.
         const s = heap.asStream(rd.stream.?);
@@ -421,10 +444,12 @@ fn readFrom(ev: *Evaluator, rd: *Reader) Error!?Value {
         return failureOf(ev, rd, e);
     };
     finishOnStream(rd);
+    try held.push(form orelse value.NIL);
+    try echoConsumed(ev, rd, held.items()[1]);
     // At a terminal, what a person types ends with the newline that sends
     // it, so output picks up at the left margin.
     if (heap.asStream(rd.stream.?).kind == .console) ev.output_column = 0;
-    return form;
+    return if (form == null) null else held.items()[2];
 }
 
 /// Read a form, giving the console more lines while it holds only part
@@ -469,12 +494,16 @@ fn readDelimitedListFn(p: *anyopaque, args: []const Value) Error!Value {
     var held = ev.heap.protect();
     defer held.close();
     try held.push(rd.stream.?);
+    try held.push(rd.echo orelse value.NIL);
     const list = rd.readDelimitedList(close) catch |e| {
         finishOnStream(&rd);
+        try echoConsumed(ev, &rd, held.items()[1]);
         return failureOf(ev, &rd, e);
     };
     finishOnStream(&rd);
-    return ev.set1(list);
+    try held.push(list);
+    try echoConsumed(ev, &rd, held.items()[1]);
+    return ev.set1(held.items()[2]);
 }
 
 fn keywordIs(ev: *Evaluator, v: Value, name: []const u8) Error!bool {
