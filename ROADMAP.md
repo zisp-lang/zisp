@@ -863,9 +863,9 @@ Phase 14: Repository Badges
 - [ ] 14.1. Coverage badge
   - [ ] 14.1.1. `.github/workflows/ci.yml` runs `zig build coverage` under kcov and uploads `coverage/test/cobertura.xml` to Codecov. Acceptance: Codecov shows a report for the latest commit on `main`
   - [ ] 14.1.2. The README shows the Codecov badge for `main`. Acceptance: the badge shows the coverage percentage from that report
-- [ ] 14.2. Release badge
-  - [ ] 14.2.1. A GitHub release is published with a tag that matches the `version` in `build.zig.zon`. Acceptance: `https://img.shields.io/github/v/release/zisp-lang/zisp` shows that version
-  - [ ] 14.2.2. The README shows the release badge. Acceptance: the badge links to the latest release
+- [x] 14.2. Release badge
+  - [x] 14.2.1. A GitHub release is published with a tag that matches the `version` in `build.zig.zon`. Acceptance: `https://img.shields.io/github/v/release/zisp-lang/zisp` shows that version
+  - [x] 14.2.2. The README shows the release badge. Acceptance: the badge links to the latest release
 - [ ] 14.3. OpenSSF Scorecard badge
   - [ ] 14.3.1. A Scorecard workflow runs on pushes to `main` and publishes its results. Acceptance: `https://api.scorecard.dev/projects/github.com/zisp-lang/zisp` returns a score
   - [ ] 14.3.2. The README shows the Scorecard badge. Acceptance: the badge shows that score

@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml/badge.svg)](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/zisp-lang/zisp/branch/main/graph/badge.svg)](https://codecov.io/gh/zisp-lang/zisp)
+[![Release](https://img.shields.io/github/v/release/zisp-lang/zisp)](https://github.com/zisp-lang/zisp/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/zisp-lang/zisp/badge)](https://scorecard.dev/viewer/?uri=github.com/zisp-lang/zisp)
 [![License](https://img.shields.io/github/license/zisp-lang/zisp)](LICENSE)
 [![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d)](https://ziglang.org/download/)
 [![Docs](https://img.shields.io/badge/docs-zisp.org-blue)](https://zisp.org/docs)
@@ -110,6 +112,31 @@ the demo, so `zig-out/web/index.html` works opened from disk.
 and freestanding builds, the saved-image cold start, and ansi-test interpreted
 and compiled, and checks that no ansi-test case that passes in both SBCL and
 CLISP fails in zisp.
+
+Its `coverage` job runs `zig build coverage` in a Debian container and
+uploads `coverage/test/cobertura.xml` to [Codecov](https://codecov.io/gh/zisp-lang/zisp). The upload uses the
+repository's `CODECOV_TOKEN` secret, the upload token Codecov shows for the
+repository. kcov writes paths relative to `src/`, and `codecov.yml` adds the
+`src/` prefix back.
+
+`.github/workflows/scorecard.yml` runs the
+[OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/zisp-lang/zisp)
+checks on each push to `main`, weekly, and when a branch protection rule
+changes, publishes the score to api.scorecard.dev, and uploads the findings
+to GitHub code scanning. The API accepts the results only when the analysis
+job uses actions from Scorecard's approved list and has no `run` steps, no
+container, and no env vars, so keep other steps out of that job.
+
+## Releases
+
+A release is a GitHub release tagged `v` plus the `version` in
+`build.zig.zon`. The CLI banner and `lisp-implementation-version` read the
+same `version`. To release, bump `version`, push, and publish the release:
+
+```sh
+gh release create v0.0.1 --repo zisp-lang/zisp --target main \
+  --title "zisp 0.0.1" --notes "..."
+```
 
 ## Scripts
 
