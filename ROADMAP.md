@@ -873,7 +873,7 @@ Phase 14: Repository Badges
 Phase 15: Publish on Homebrew
 
 - [ ] 15.1. Release builds
-  - [ ] 15.1.1. `build.zig.zon` carries a release version and `zisp --version` prints it. Acceptance: a test runs `zisp --version` and checks it against `build.zig.zon`
+  - [x] 15.1.1. `build.zig.zon` carries a release version and `zisp --version` prints it. Acceptance: a test runs `zisp --version` and checks it against `build.zig.zon`
   - [ ] 15.1.2. `.github/workflows/release.yml` runs on a pushed `v*` tag, fails when the tag does not match the `build.zig.zon` version, and builds `-Doptimize=ReleaseFast` binaries for aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux. Acceptance: pushing a test tag produces the four binaries as workflow artifacts
   - [ ] 15.1.3. Each binary is packed as a `.tar.gz` with `LICENSE`, and a `.sha256` file is written next to it. Acceptance: `shasum -a 256 -c` passes on each download
   - [ ] 15.1.4. The workflow publishes a GitHub release for the tag with the archives and checksums attached. Acceptance: the release page lists all eight files, and each binary run with `--version` prints the tag's version
@@ -899,6 +899,26 @@ Phase 16: zisp.org
 - [ ] 16.5. `words.lisp` prints its counts in an order the standard defines, instead of the order `maphash` visits them. Acceptance: the output is the same in zisp, SBCL and CLISP
 - [ ] 16.6. The install section says zisp is built from source and has no binary releases yet, and gives the Homebrew commands once the tap exists. Acceptance: the section matches how zisp can be installed on the day it is deployed
 - [ ] 16.7. Every example on the home page is run by a test, so a change to zisp that alters an example's output fails. Acceptance: changing one shown output line makes the test fail
+
+Phase 17: Speed Against SBCL and CLISP
+
+- [ ] 17.1. Benchmark runner
+  - [ ] 17.1.1. `tests/run-bench.sh <lisp>` runs a fixed list of `vendor/cl-bench` benchmarks under zisp (interpreted and compiled), SBCL, or CLISP: the Gabriel set (`boyer`, `browse`, `ctak`, `dderiv`, `deriv`, `destructive`, `div2`, `fft`, `frpoly`, `puzzle`, `tak`, `takl`, `stak`, `traverse`, `triangle`), plus `richards`, `crc40`, `bignum`, `ratios`, `hash`, `arrays`, `clos`, and `deflate`. Acceptance: each implementation runs every benchmark to completion, or the benchmark is listed in the script with the condition zisp signals
+  - [ ] 17.1.2. Each benchmark checks its result against a known value, so a run that skips the work fails. Acceptance: breaking one benchmark's result makes the runner exit non-zero
+  - [ ] 17.1.3. Each benchmark runs 5 times in one process after a warm-up run, and the runner records the median CPU time (`get-internal-run-time`) to `zig-out/bench-results/<lisp>.txt`, one `name seconds` line each. Acceptance: two runs on one machine agree within 10% on every benchmark
+  - [ ] 17.1.4. `tests/compare-bench.sh` prints a table of each benchmark's time in zisp, SBCL, and CLISP, the zisp/SBCL and zisp/CLISP ratios, and the geometric mean of each ratio. Acceptance: the table's ratios match the numbers in the three results files
+- [ ] 17.2. Speed gate
+  - [ ] 17.2.1. The first measured ratios are committed to `tests/bench-baseline.txt`. Acceptance: the file holds a zisp/SBCL and zisp/CLISP ratio for every benchmark in 17.1.1
+  - [ ] 17.2.2. `tests/check-bench.sh` fails when a benchmark's zisp/SBCL ratio is more than 15% above its baseline, and prints the benchmark, the baseline, and the new ratio. Gating on the ratio taken from one run on one runner, instead of on seconds, keeps the check independent of how fast the runner is. Acceptance: a commit that adds a delay to `funcall` fails the check, and the commit before it passes
+  - [ ] 17.2.3. When a benchmark's ratio is at least 10% below its baseline, the check prints its new baseline line so the improvement can be committed and the gate tightens. Acceptance: running the check after a speedup prints the lines to commit
+- [ ] 17.3. Benchmarks in CI
+  - [ ] 17.3.1. `.github/workflows/ci.yml` builds zisp `-Doptimize=ReleaseFast`, runs the benchmarks under zisp, SBCL, and CLISP on the same runner, and runs the speed gate. Acceptance: the job passes on `main` and fails on the 17.2.2 delay commit
+  - [ ] 17.3.2. The job uploads the three results files and the comparison table as artifacts. Acceptance: the artifacts of a run on `main` hold every benchmark
+- [ ] 17.4. Closing the gap with SBCL
+  - [ ] 17.4.1. `docs/perf-baseline.md` records the 17.2.1 table and, for each benchmark slower than 10× SBCL, the profile from `-Dprofile` and the three functions where zisp spends the most time. Acceptance: every benchmark above 10× has its profile
+  - [ ] 17.4.2. Every benchmark runs within 10× of SBCL in compiled mode. Acceptance: the CI comparison table shows no zisp/SBCL ratio above 10
+  - [ ] 17.4.3. The geometric mean of the zisp/SBCL ratios is half of what 17.2.1 measured. Acceptance: the CI comparison table shows it
+  - [ ] 17.4.4. Every benchmark runs faster in zisp than in CLISP. Acceptance: the CI comparison table shows no zisp/CLISP ratio above 1
 
 ---
 

@@ -98,6 +98,22 @@ test "the REPL prints a prompt before each read" {
     try testing.expectEqualStrings("zisp 0.0.1\n* 3\n* (1 2)\n* \n", outcome.stdout);
 }
 
+test "--version prints the version from build.zig.zon and exits with 0" {
+    const outcome = try run("\"$0\" --version");
+    defer outcome.deinit();
+    const expected = try std.fmt.allocPrint(testing.allocator, "zisp {s}\n", .{@import("build_options").version});
+    defer testing.allocator.free(expected);
+    try testing.expectEqualStrings(expected, outcome.stdout);
+    try testing.expectEqual(@as(u8, 0), outcome.code);
+}
+
+test "--help prints the usage to standard output and exits with 0" {
+    const outcome = try run("\"$0\" --help");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(@import("cli").HELP_TEXT, outcome.stdout);
+    try testing.expectEqual(@as(u8, 0), outcome.code);
+}
+
 test "the REPL evaluates a form once its line is entered, before more input comes" {
     var child = try std.process.spawn(testing.io, .{
         .argv = &.{exe_path},

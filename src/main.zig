@@ -37,14 +37,8 @@ fn run(init: std.process.Init) !u8 {
 
     const action = try cli.parseArgs(init.gpa, buf[0..n]);
     return switch (action) {
-        .print_version => blk: {
-            cli.write("zisp {s}\n", .{zisp.build_options.version});
-            break :blk @backingInt(cli.ExitCode.success);
-        },
-        .print_help => blk: {
-            cli.write("{s}", .{cli.HELP_TEXT});
-            break :blk @backingInt(cli.ExitCode.success);
-        },
+        .print_version => printToStdout(init.io, "zisp {s}\n", .{zisp.build_options.version}),
+        .print_help => printToStdout(init.io, "{s}", .{cli.HELP_TEXT}),
         .user_error => |msg| blk: {
             cli.write("zisp: {s}\nTry 'zisp --help' for usage.\n", .{msg});
             break :blk @backingInt(cli.ExitCode.user_error);
@@ -119,6 +113,12 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
     }
 
     try out.flush();
+    return @backingInt(cli.ExitCode.success);
+}
+
+fn printToStdout(io: std.Io, comptime fmt: []const u8, args: anytype) !u8 {
+    var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &.{});
+    try stdout_writer.interface.print(fmt, args);
     return @backingInt(cli.ExitCode.success);
 }
 
