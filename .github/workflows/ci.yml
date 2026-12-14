@@ -81,6 +81,41 @@ jobs:
           tests/compare-ansi.sh zig-out/ansi-results/zisp.txt \
             zig-out/ansi-results/sbcl.txt zig-out/ansi-results/clisp.txt
 
+  coverage:
+    if: github.event.context == 'continuous-integration/jenkins/branch' && github.event.state == 'success'
+    runs-on: ubuntu-latest
+    # The Debian image docker/Dockerfile builds from, which packages kcov.
+    container: debian@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+    steps:
+      - name: install kcov and the tools the checkout and Codecov actions run
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            bash ca-certificates curl git gpg kcov xz-utils
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.sha }}
+          submodules: recursive
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: zig build coverage
+        run: zig build coverage
+
+      - uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/test/cobertura.xml
+          disable_search: true
+          fail_ci_if_error: true
+          override_commit: ${{ github.event.sha }}
+          override_branch: ${{ github.event.branches[0].name }}
+
   test-macos:
     if: github.event.context == 'continuous-integration/jenkins/branch' && github.event.state == 'success'
     runs-on: macos-15

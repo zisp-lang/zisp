@@ -1,6 +1,7 @@
 # zisp
 
 [![CI](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml/badge.svg)](https://github.com/zisp-lang/zisp/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/zisp-lang/zisp/branch/main/graph/badge.svg)](https://codecov.io/gh/zisp-lang/zisp)
 [![License](https://img.shields.io/github/license/zisp-lang/zisp)](LICENSE)
 [![Zig 0.17.1](https://img.shields.io/badge/Zig-0.17.1-f7a41d)](https://ziglang.org/download/)
 [![Docs](https://img.shields.io/badge/docs-zisp.org-blue)](https://zisp.org/docs)
