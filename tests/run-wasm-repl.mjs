@@ -32,6 +32,11 @@ const checks = zisp.evaluate(`
 (handler-case (first-of 5) (type-error (e) (princ-to-string e)))
 (handler-case (funcall (compile nil '(lambda (x) (cdr x))) 5) (type-error (e) (princ-to-string e)))
 (handler-case (elt "abc" 5) (type-error (e) (princ-to-string e)))`);
+const factorial = zisp.evaluate(`(defun fact (n) (if (< n 2) 1 (* n (fact (1- n)))))
+(length (princ-to-string (fact 1000)))
+(defun depth (n) (if (= n 0) 0 (1+ (depth (1- n)))))
+(handler-case (depth 10000000) (storage-condition () :exhausted))
+(fact 5)`);
 const unhandled = zisp.evaluate(`(+ 1 2)
 (car 5)
 (js:call "console.log" "after an unhandled error")`);
@@ -60,6 +65,7 @@ expect("log after a failed call", logged[2], "after a failed call");
 expect("car of a number", checks.output.split("\n")[4], '"5 is not of type LIST."');
 expect("compiled car of a number", checks.output.split("\n")[7], '"5 is not of type LIST."');
 expect("compiled cdr of a number", checks.output.split("\n")[8], '"5 is not of type LIST."');
+expect("deep recursion into a bignum", factorial.output, "FACT\n2568\nDEPTH\n:EXHAUSTED\n120\n");
 expect("unhandled error is not ok", unhandled.ok, false);
 expect("unhandled error report", unhandled.output, "3\n5 is not of type LIST.\n");
 expect("text after an unhandled error is unread", logged.length, 3);

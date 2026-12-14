@@ -6,6 +6,7 @@ const printer_mod = @import("../runtime/printer.zig");
 const env_mod = @import("env.zig");
 const stack_mod = @import("../runtime/stack.zig");
 const collect_mod = @import("collect.zig");
+const stack_budget = @import("stack_budget.zig");
 const source_pos = @import("../runtime/source_pos.zig");
 const function = @import("function.zig");
 const lambda_list = @import("lambda_list.zig");
@@ -168,6 +169,12 @@ pub const Evaluator = struct {
     // Symbol named by the most recent UnboundVariable / UnboundFunction /
     // NotCallable error, so the driver can name it in the message.
     error_symbol: Value = .{ .raw = 0 },
+    /// The lowest stack address evaluation may reach, found when the first
+    /// evaluation starts. Zero until then.
+    stack_floor: usize = 0,
+    /// Set while a failure for running out of stack is offered to the
+    /// handlers, which may then use the reserve below `stack_floor`.
+    in_stack_reserve: bool = false,
 
     // The condition an in-flight `error` is carrying. A Zig error value
     // says only what kind of failure it was, so a condition object rides
@@ -812,6 +819,19 @@ pub const Evaluator = struct {
     /// failure that has already been offered, an `error` call among them,
     /// carries its condition in `error_condition` and is passed on as is.
     pub fn signalFailure(self: *Evaluator, err: Error) Error {
+        if (err == Error.StackExhausted) {
+            // Running out again inside a handler for running out is not
+            // offered to the handlers a second time.
+            if (self.in_stack_reserve) return err;
+            self.noteReport("Control stack exhausted.", &.{});
+            self.in_stack_reserve = true;
+            defer self.in_stack_reserve = false;
+            return self.offerFailure(err);
+        }
+        return self.offerFailure(err);
+    }
+
+    fn offerFailure(self: *Evaluator, err: Error) Error {
         switch (err) {
             Error.BlockReturn, Error.Go, Error.Throw, Error.Quit, Error.OutOfMemory => return err,
             else => {},
@@ -844,7 +864,12 @@ pub const Evaluator = struct {
         };
         held.push(condition) catch return err;
         if (handled) {
-            _ = self.callFunction(run_handlers, held.items()[0..1]) catch |handler_exit| return handler_exit;
+            _ = self.callFunction(run_handlers, held.items()[0..1]) catch |handler_exit| {
+                // A handler that ran out of stack again was not offered
+                // that failure, so it leaves with the one it was given.
+                if (handler_exit == Error.StackExhausted and self.error_condition.raw == 0) self.error_condition = held.items()[0];
+                return handler_exit;
+            };
         }
         if (interactive) {
             const debugger = self.env.lookupFunction(self.interner.intern("INVOKE-DEBUGGER") catch return err) orelse return err;
@@ -854,8 +879,19 @@ pub const Evaluator = struct {
         return err;
     }
 
+    /// `StackExhausted` once evaluation has gone deeper than the stack
+    /// allows, so it is signaled instead of overflowing the stack.
+    fn checkStack(self: *Evaluator) Error!void {
+        var marker: u8 = 0;
+        const here = @intFromPtr(&marker);
+        if (self.stack_floor == 0) self.stack_floor = stack_budget.floorFor(here);
+        const floor = if (self.in_stack_reserve) self.stack_floor -| stack_budget.RESERVE_BYTES else self.stack_floor;
+        if (here < floor) return Error.StackExhausted;
+    }
+
     fn evalForm(self: *Evaluator, form: Value) Error!Value {
         if (!self.collector_installed) self.installCollector();
+        try self.checkStack();
         // The form is held on the Lisp stack for as long as it is being
         // evaluated. A macro expansion or a quasiquote's output is fresh
         // structure that nothing else refers to.

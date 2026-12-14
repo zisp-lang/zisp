@@ -259,6 +259,11 @@ test "environment corpus" {
     try testing.expectEqual(@as(u32, 53), checked);
 }
 
+test "stack exhaustion corpus" {
+    const checked = try runCorpus("stack-exhaustion", @embedFile("lisp/stack-exhaustion-corpus.lisp"));
+    try testing.expectEqual(@as(u32, 5), checked);
+}
+
 test "displaced string corpus" {
     const checked = try runCorpus("displaced-string", @embedFile("lisp/displaced-string-corpus.lisp"));
     try testing.expectEqual(@as(u32, 8), checked);

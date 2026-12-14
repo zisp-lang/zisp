@@ -1,8 +1,23 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const zisp = @import("zisp");
 const cli = @import("cli");
 
+/// Evaluation runs on a thread with a stack large enough for deep
+/// recursion, which the main thread's, set by the system, is not.
 pub fn main(init: std.process.Init) !u8 {
+    if (comptime builtin.single_threaded) return run(init);
+    var result: anyerror!u8 = undefined;
+    const thread = try std.Thread.spawn(.{ .stack_size = zisp.eval.stack_budget.EVALUATION_STACK_BYTES }, runInto, .{ init, &result });
+    thread.join();
+    return result;
+}
+
+fn runInto(init: std.process.Init, result: *anyerror!u8) void {
+    result.* = run(init);
+}
+
+fn run(init: std.process.Init) !u8 {
     if (init.environ_map.get("ZISP_LOG")) |list| zisp.log.enableNamed(list);
 
     var iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, init.gpa);

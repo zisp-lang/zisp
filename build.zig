@@ -334,6 +334,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    wasi_exe.stack_size = @import("src/eval/stack_budget.zig").WASM_STACK_BYTES;
     const wasi_install = b.addInstallArtifact(wasi_exe, .{ .dest_dir = .{ .override = .{ .custom = "wasi" } } });
     const wasi_run = b.addSystemCommand(&.{"env"});
     wasi_run.addPrefixedFileArg("ZISP_WASM=", wasi_exe.getEmittedBin());
@@ -373,6 +374,7 @@ pub fn build(b: *std.Build) void {
     });
     web_wasm.entry = .disabled;
     web_wasm.rdynamic = true;
+    web_wasm.stack_size = @import("src/eval/stack_budget.zig").WASM_STACK_BYTES;
     const web_dir: std.Build.InstallDir = .{ .custom = "web" };
     const web_wasm_install = b.addInstallArtifact(web_wasm, .{ .dest_dir = .{ .override = web_dir } });
     const embed_wasm = b.addExecutable(.{

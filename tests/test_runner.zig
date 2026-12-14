@@ -13,7 +13,20 @@ pub const std_options: std.Options = .{
 
 var log_err_count: usize = 0;
 
+/// `stack_budget.EVALUATION_STACK_BYTES`, which this runner cannot import.
+const EVALUATION_STACK_BYTES = 256 * 1024 * 1024;
+
+/// The tests run on a thread with the stack the command line evaluates
+/// on, so a test of deep recursion sees what `zisp` would.
 pub fn main(init: std.process.Init.Minimal) void {
+    const thread = std.Thread.spawn(.{ .stack_size = EVALUATION_STACK_BYTES }, runAll, .{init}) catch |err| {
+        std.debug.print("cannot start the test thread: {t}\n", .{err});
+        std.process.exit(1);
+    };
+    thread.join();
+}
+
+fn runAll(init: std.process.Init.Minimal) void {
     const test_fn_list = builtin.test_functions;
     var ok_count: usize = 0;
     var skip_count: usize = 0;

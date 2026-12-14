@@ -24,6 +24,7 @@ comptime {
     _ = @import("eval/finalizer_test.zig");
     _ = @import("eval/gc_stress_test.zig");
     _ = @import("eval/gc_stream_test.zig");
+    _ = @import("eval/stack_budget_test.zig");
 
     _ = @import("runtime/symbol_test.zig");
     _ = @import("runtime/package_test.zig");

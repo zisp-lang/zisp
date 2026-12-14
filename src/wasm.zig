@@ -22,21 +22,24 @@ var reply: ?[]u8 = null;
 
 extern "env" fn zisp_js_call(request: [*]const u8, len: usize) i32;
 
-const js_package =
+const session_setup =
     \\(defpackage "JS" (:use "COMMON-LISP") (:export "CALL"))
     \\(defun js:call (name &rest arguments)
     \\  (multiple-value-bind (result threw) (cl::%js-call name arguments)
     \\    (if threw (error "JavaScript: ~a" result) result)))
+    \\(setf ext:*evaluator-mode* :compile)
 ;
 
-/// Start a session from the boot sources. 0 on success.
+/// Start a session from the boot sources. 0 on success. Top-level forms
+/// are compiled, so a recursive function recurses on the VM's own stack
+/// rather than on the host's, which a browser keeps to about a megabyte.
 export fn zisp_init() i32 {
     if (session != null) return 0;
     output = .init(gpa);
     const repl = zisp.repl.Repl.init(gpa, &output.writer, null) catch return 1;
     const js_call = repl.ev.defineNative("%JS-CALL", &jsCallFn) catch return 1;
     zisp.eval.function.asFunction(js_call).preserves_values = true;
-    repl.evalForms(js_package, false) catch return 1;
+    repl.evalForms(session_setup, false) catch return 1;
     session = repl;
     return 0;
 }
