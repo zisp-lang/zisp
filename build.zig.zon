@@ -1,6 +1,6 @@
 .{
     .name = .zisp,
-    .version = "0.0.0",
+    .version = "0.0.1",
     .fingerprint = 0x36d73442d7c62af1,
     .minimum_zig_version = "0.17.1",
     .paths = .{

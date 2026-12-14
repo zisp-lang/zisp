@@ -1,7 +1,5 @@
 const std = @import("std");
 
-pub const VERSION = "0.0.0";
-
 pub const ExitCode = enum(u8) {
     success = 0,
     user_error = 1,

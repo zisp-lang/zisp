@@ -38,7 +38,7 @@ fn run(init: std.process.Init) !u8 {
     const action = try cli.parseArgs(init.gpa, buf[0..n]);
     return switch (action) {
         .print_version => blk: {
-            cli.write("zisp {s}\n", .{cli.VERSION});
+            cli.write("zisp {s}\n", .{zisp.build_options.version});
             break :blk @backingInt(cli.ExitCode.success);
         },
         .print_help => blk: {
@@ -110,7 +110,7 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
     }
 
     if (!plan.batch and plan.script == null) {
-        if (!plan.quiet) try out.print("zisp {s}\n", .{cli.VERSION});
+        if (!plan.quiet) try out.print("zisp {s}\n", .{zisp.build_options.version});
         try runInteractive(repl, out);
         if (repl.ev.quit_code) |code| {
             try out.flush();
@@ -148,7 +148,7 @@ fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
     var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &out_buf);
     const out = &stdout_writer.interface;
 
-    try out.print("zisp {s}\n", .{cli.VERSION});
+    try out.print("zisp {s}\n", .{zisp.build_options.version});
 
     var repl = try zisp.repl.Repl.init(gpa, out, io);
     defer repl.deinit();

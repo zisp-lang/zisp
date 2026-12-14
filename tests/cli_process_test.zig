@@ -95,7 +95,7 @@ test "the REPL started with -q exits with the code quit was given" {
 test "the REPL prints a prompt before each read" {
     const outcome = try run("printf '(+ 1 2)\\n(list 1\\n 2)\\n' | \"$0\"");
     defer outcome.deinit();
-    try testing.expectEqualStrings("zisp 0.0.0\n* 3\n* (1 2)\n* \n", outcome.stdout);
+    try testing.expectEqualStrings("zisp 0.0.1\n* 3\n* (1 2)\n* \n", outcome.stdout);
 }
 
 test "the REPL evaluates a form once its line is entered, before more input comes" {
