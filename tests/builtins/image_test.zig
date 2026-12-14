@@ -111,6 +111,31 @@ test "an image of a session starts a session where its definitions work" {
     try testing.expect((try fx.evalStr("(equal (loop for i below 3 collect (* i i)) '(0 1 4))")).equalsRaw(value.T));
 }
 
+test "an image keeps the logical pathname hosts of its session" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/hosts.zimg", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    {
+        const fx = try Fixture.init(testing.allocator, null);
+        defer fx.deinit(testing.allocator);
+        _ = try fx.evalStr(
+            \\(setf (logical-pathname-translations "STOCK") '(("STOCK:**;*.*.*" "/srv/stock/**/*.*")))
+            \\(setf (logical-pathname-translations "ORDERS") '(("ORDERS:**;*.*.*" "/srv/orders/**/*.*")))
+        );
+        const form = try std.fmt.allocPrint(testing.allocator, "(ext:save-image \"{s}\")", .{path});
+        defer testing.allocator.free(form);
+        _ = try fx.evalStr(form);
+    }
+
+    const fx = try Fixture.init(testing.allocator, path);
+    defer fx.deinit(testing.allocator);
+    try testing.expect((try fx.evalStr(
+        \\(and (equal (logical-pathname-translations "STOCK") '(("STOCK:**;*.*.*" "/srv/stock/**/*.*")))
+        \\     (equal (logical-pathname-translations "ORDERS") '(("ORDERS:**;*.*.*" "/srv/orders/**/*.*"))))
+    )).equalsRaw(value.T));
+}
+
 test "an image saves to a pathname" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

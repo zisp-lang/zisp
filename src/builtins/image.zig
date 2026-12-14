@@ -605,7 +605,7 @@ fn saveSession(ev: *Evaluator, allocator: std.mem.Allocator) ![]u8 {
     var held = ev.heap.protect();
     defer held.close();
     try held.push(try hostsList(ev, &held));
-    const hosts = held.items()[0];
+    const hosts = held.items()[held.items().len - 1];
 
     var roots: std.ArrayListUnmanaged(Value) = .empty;
     defer roots.deinit(allocator);

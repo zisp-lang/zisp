@@ -85,7 +85,10 @@ jobs:
     if: github.event.context == 'continuous-integration/jenkins/branch' && github.event.state == 'success'
     runs-on: ubuntu-latest
     # The Debian image docker/Dockerfile builds from, which packages kcov.
-    container: debian@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+    # kcov calls personality(), which Docker's default seccomp profile blocks.
+    container:
+      image: debian@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+      options: --security-opt seccomp=unconfined
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
