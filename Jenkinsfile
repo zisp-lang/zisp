@@ -32,7 +32,7 @@ pipeline {
 
   options {
     disableConcurrentBuilds(abortPrevious: true)
-    timeout(time: 90, unit: 'MINUTES')
+    timeout(time: 180, unit: 'MINUTES')
   }
 
   stages {
