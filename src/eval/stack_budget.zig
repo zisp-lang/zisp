@@ -23,6 +23,7 @@ const MARGIN_BYTES: usize = 64 * 1024;
 /// holds `here`.
 pub fn floorFor(here: usize) usize {
     if (comptime builtin.cpu.arch.isWasm()) return here -| (WASM_STACK_BYTES - 2 * RESERVE_BYTES);
+    if (comptime !builtin.link_libc) return here -| (EVALUATION_STACK_BYTES - 2 * RESERVE_BYTES);
     return threadStackBottom(here) + RESERVE_BYTES + MARGIN_BYTES;
 }
 
