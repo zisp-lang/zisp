@@ -131,12 +131,17 @@ container, and no env vars, so keep other steps out of that job.
 
 A release is a GitHub release tagged `v` plus the `version` in
 `build.zig.zon`. The CLI banner and `lisp-implementation-version` read the
-same `version`. To release, bump `version`, push, and publish the release:
+same `version`. To release, bump `version`, push, then push the tag:
 
 ```sh
-gh release create v0.0.1 --repo zisp-lang/zisp --target main \
-  --title "zisp 0.0.1" --notes "..."
+git tag v0.0.2 && git push origin v0.0.2
 ```
+
+`.github/workflows/release.yml` runs on the tag. It fails when the tag does
+not match `build.zig.zon`, builds `-Doptimize=ReleaseFast` binaries for
+aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux (static, with
+musl), packs each with `LICENSE` as `zisp-<tag>-<target>.tar.gz` next to a
+`.sha256` file, and publishes them on the GitHub release for the tag.
 
 ## Scripts
 
