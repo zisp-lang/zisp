@@ -145,3 +145,14 @@
 (let ((merged (merge-pathnames (logical-pathname "SYS:A.B") #p"/tmp/")))
   (and (null (pathname-directory merged))
        (string= (namestring merged) "SYS:A.B.NEWEST")))
+
+;; A pathname made from a logical pathname's components stays logical.
+(let ((made (make-pathname :version :wild :defaults (logical-pathname "SYS:SRC;A.B"))))
+  (and (typep made 'logical-pathname)
+       (string= (namestring made) "SYS:SRC;A.B.*")
+       (string= (namestring (translate-logical-pathname made)) "/usr/src/a.b")))
+
+;; So is a pathname made on a defined logical host.
+(let ((made (make-pathname :host "SYS" :directory '(:absolute "DOC") :name "A" :type "B")))
+  (and (typep made 'logical-pathname)
+       (string= (namestring made) "SYS:DOC;A.B")))

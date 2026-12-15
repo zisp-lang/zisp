@@ -320,6 +320,7 @@ fn makePathnameFn(p: *anyopaque, args: []const Value) Error!Value {
             given.insert(.version);
         } else if (try isKeyword(ev, key, "HOST")) {
             parts.host = v;
+            parts.is_logical = heap.isString(v) and ev.logical_hosts.contains(try hostKeyOf(ev, v));
             given.insert(.host);
         } else if (try isKeyword(ev, key, "DEVICE")) {
             parts.device = v;
@@ -337,7 +338,10 @@ fn makePathnameFn(p: *anyopaque, args: []const Value) Error!Value {
     // pathname is copied with one component changed.
     if (defaults) |d| {
         const base = try componentsOf(ev, d);
-        if (!given.contains(.host)) parts.host = base.host;
+        if (!given.contains(.host)) {
+            parts.host = base.host;
+            parts.is_logical = base.is_logical;
+        }
         if (!given.contains(.device)) parts.device = base.device;
         if (!given.contains(.directory)) parts.directory = base.directory;
         if (!given.contains(.name)) parts.name = base.name;

@@ -161,6 +161,8 @@
          (equal (logical-pathname out) (logical-pathname "SCRATCH:LOGICAL.TXT")))
        (probe-file (scratch "logical.txt"))
        (equal (probe-file "SCRATCH:LOGICAL.TXT") (probe-file (scratch "logical.txt")))
+       (equal (directory (make-pathname :version :wild :defaults (logical-pathname "SCRATCH:LOGICAL.TXT")))
+              (list (probe-file (scratch "logical.txt"))))
        t))
 
 ;; Listing a directory above the root, or above a wildcard run, is a

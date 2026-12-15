@@ -98,7 +98,7 @@ which names no directory to list."
                        (member before '(:absolute :wild-inferiors)))))
 
 (defun directory (pathspec &key)
-  (let* ((pattern (pathname pathspec))
+  (let* ((pattern (translate-logical-pathname (pathname pathspec)))
          (name (pathname-name pattern))
          (type (pathname-type pattern))
          (found '()))
