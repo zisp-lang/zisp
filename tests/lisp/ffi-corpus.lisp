@@ -51,6 +51,14 @@
        (with-foreign-string (s "same") (zerop (strcmp s "same")))))
 (eq (handler-case (strlen 'symbol) (type-error () :signaled)) :signaled)
 
+;; Library lookup: symbols in the program and the libraries loaded. A
+;; program linked without libm needs it loaded before `cos` is found.
+(and (pointerp (foreign-symbol-pointer "strlen"))
+     (null (foreign-symbol-pointer "zisp_corpus_missing_function")))
+(eq (handler-case (load-foreign-library "/zisp/no/such/library.so") (error () :signaled)) :signaled)
+(not (null (or (ignore-errors (load-foreign-library "libm.so.6"))
+               (ignore-errors (load-foreign-library "/usr/lib/libSystem.B.dylib")))))
+
 ;; Results: each integer type's own bits and sign, floats, doubles,
 ;; strings, pointers, and nothing for void.
 (progn
@@ -79,13 +87,6 @@
          (null (free p)))))
 (equal (foreign-funcall "strlen" :string "abcd" :size-t) 4)
 (eql (foreign-funcall-pointer (foreign-symbol-pointer "abs") :int :int -3) 3)
-
-;; Library lookup: symbols in the program and the libraries loaded.
-(and (pointerp (foreign-symbol-pointer "strlen"))
-     (null (foreign-symbol-pointer "zisp_corpus_missing_function")))
-(eq (handler-case (load-foreign-library "/zisp/no/such/library.so") (error () :signaled)) :signaled)
-(not (null (or (ignore-errors (load-foreign-library "libm.so.6"))
-               (ignore-errors (load-foreign-library "/usr/lib/libSystem.B.dylib")))))
 
 ;; `strlen` counts the UTF-8 bytes of a Lisp string.
 (and (eql (strlen "") 0)
