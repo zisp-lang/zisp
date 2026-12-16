@@ -127,13 +127,21 @@ pub fn build(b: *std.Build) void {
     // We run kcov directly against the test artifact rather than going through
     // `zig build tests`'s IPC path — kcov needs a plain process to instrument,
     // and the IPC --listen=- flag would confuse it.
+    //
+    // kcov finds no source lines in the debug info that Zig's self-hosted
+    // x86_64 backend writes, so the coverage binary is built with LLVM.
+    const coverage_tests = b.addTest(.{
+        .root_module = test_module,
+        .test_runner = .{ .path = b.path("tests/test_runner.zig"), .mode = .simple },
+        .use_llvm = true,
+    });
     const cov_run = b.addSystemCommand(&.{
         "kcov",
         "--clean",
         "--include-pattern=src/",
     });
     cov_run.addArg("coverage");
-    cov_run.addArtifactArg(tests);
+    cov_run.addArtifactArg(coverage_tests);
     const cov_step = b.step("coverage", "Run unit tests under kcov; report in ./coverage/");
     cov_step.dependOn(&cov_run.step);
 
