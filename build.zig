@@ -56,8 +56,9 @@ pub fn build(b: *std.Build) void {
     build_options.addOption([]const u8, "version", @import("build.zig.zon").version);
     const build_options_module = build_options.createModule();
 
-    // Public runtime module — exposed to tests and to the executable.
-    const zisp_module = b.createModule(.{
+    // The runtime module, imported by the tests, the executable, and
+    // packages that depend on zisp.
+    const zisp_module = b.addModule("zisp", .{
         .root_source_file = b.path("src/runtime.zig"),
         .target = target,
         .optimize = optimize,
