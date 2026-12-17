@@ -141,7 +141,10 @@ git tag v0.0.2 && git push origin v0.0.2
 not match `build.zig.zon`, builds `-Doptimize=ReleaseFast` binaries for
 aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux (static, with
 musl), packs each with `LICENSE` as `zisp-<tag>-<target>.tar.gz` next to a
-`.sha256` file, and publishes them on the GitHub release for the tag.
+`.sha256` file, and publishes them on the GitHub release for the tag. It
+then writes the Homebrew formula with `scripts/formula.sh` and pushes it to
+`zisp-lang/homebrew-zisp`, using the `TAP_TOKEN` secret, a token that can
+write only to that repository.
 
 ## Scripts
 
@@ -152,6 +155,9 @@ musl), packs each with `LICENSE` as `zisp-<tag>-<target>.tar.gz` next to a
 - `scripts/misplaced_tests.sh` finds tests in `src/` that belong under
   `tests/`.
 - `scripts/line_counts.sh` lists Zig source files by line count.
+- `scripts/formula.sh <owner/repo> <tag> [checksum-dir]` prints the Homebrew
+  formula for a release, taking each archive's sha256 from its `.sha256`
+  file in the directory, or from the release when no directory is given.
 
 ## Documentation
 

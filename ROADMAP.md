@@ -878,8 +878,8 @@ Phase 15: Publish on Homebrew
   - [x] 15.1.3. Each binary is packed as a `.tar.gz` with `LICENSE`, and a `.sha256` file is written next to it. Acceptance: `shasum -a 256 -c` passes on each download
   - [x] 15.1.4. The workflow publishes a GitHub release for the tag with the archives and checksums attached. Acceptance: the release page lists all eight files, and each binary run with `--version` prints the tag's version
 - [ ] 15.2. The tap
-  - [ ] 15.2.1. The repository `zisp-lang/homebrew-zisp` exists with `Formula/zisp.rb`. Acceptance: `brew tap zisp-lang/zisp` succeeds
-  - [ ] 15.2.2. `scripts/formula.sh <owner/repo> <tag>` writes the formula from the release's archives and checksums: one `url` and `sha256` per macOS and Linux architecture, `head` building from source with Zig 0.17.1, and a `test do` block that runs `zisp --batch --quiet --eval '(+ 1 2)'` and checks that it prints `3`. Acceptance: `brew audit --strict --formula zisp` passes on the result
+  - [x] 15.2.1. The repository `zisp-lang/homebrew-zisp` exists with `Formula/zisp.rb`. Acceptance: `brew tap zisp-lang/zisp` succeeds
+  - [x] 15.2.2. `scripts/formula.sh <owner/repo> <tag>` writes the formula from the release's archives and checksums: one `url` and `sha256` per macOS and Linux architecture, `head` building from source with Zig 0.17.1, and a `test do` block that runs `zisp --batch --quiet --eval '(+ 1 2)'` and checks that it prints `3`. Acceptance: `brew audit --strict --formula zisp` passes on the result
   - [ ] 15.2.3. The release workflow writes the formula and pushes it to the tap with a token stored as the `TAP_TOKEN` secret, which can write only to `zisp-lang/homebrew-zisp`. Acceptance: after a release, the tap's `Formula/zisp.rb` names the new version
 - [ ] 15.3. Installing
   - [ ] 15.3.1. `brew install zisp-lang/zisp/zisp` installs the release binary on macOS and Linux. Acceptance: `brew test zisp` passes on aarch64-macos and x86_64-linux
