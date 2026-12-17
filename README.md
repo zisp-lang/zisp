@@ -11,6 +11,20 @@
 A Common Lisp implementation written in Zig, targeting the ANSI INCITS
 226-1994 standard.
 
+## Install
+
+Homebrew installs the release binary on macOS and Linux:
+
+```sh
+brew tap zisp-lang/zisp
+brew trust zisp-lang/zisp
+brew install zisp-lang/zisp/zisp
+```
+
+Homebrew loads formulae from a third-party tap only after `brew trust`.
+`brew install --HEAD zisp-lang/zisp/zisp` builds `main` instead, with
+Homebrew's Zig.
+
 ## Requirements
 
 - Zig 0.17.1 (pinned in `build.zig.zon`)

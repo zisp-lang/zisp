@@ -881,10 +881,10 @@ Phase 15: Publish on Homebrew
   - [x] 15.2.1. The repository `zisp-lang/homebrew-zisp` exists with `Formula/zisp.rb`. Acceptance: `brew tap zisp-lang/zisp` succeeds
   - [x] 15.2.2. `scripts/formula.sh <owner/repo> <tag>` writes the formula from the release's archives and checksums: one `url` and `sha256` per macOS and Linux architecture, `head` building from source with Zig 0.17.1, and a `test do` block that runs `zisp --batch --quiet --eval '(+ 1 2)'` and checks that it prints `3`. Acceptance: `brew audit --strict --formula zisp` passes on the result
   - [ ] 15.2.3. The release workflow writes the formula and pushes it to the tap with a token stored as the `TAP_TOKEN` secret, which can write only to `zisp-lang/homebrew-zisp`. Acceptance: after a release, the tap's `Formula/zisp.rb` names the new version
-- [ ] 15.3. Installing
-  - [ ] 15.3.1. `brew install zisp-lang/zisp/zisp` installs the release binary on macOS and Linux. Acceptance: `brew test zisp` passes on aarch64-macos and x86_64-linux
-  - [ ] 15.3.2. `brew install --HEAD zisp-lang/zisp/zisp` builds from `main`. Acceptance: the installed `zisp --version` runs
-  - [ ] 15.3.3. The README and https://zisp.org/docs/getting-started give the `brew tap` and `brew install` commands. Acceptance: following them on a machine without zisp installs a working `zisp`
+- [x] 15.3. Installing
+  - [x] 15.3.1. `brew install zisp-lang/zisp/zisp` installs the release binary on macOS and Linux. Acceptance: `brew test zisp` passes on aarch64-macos and x86_64-linux
+  - [x] 15.3.2. `brew install --HEAD zisp-lang/zisp/zisp` builds from `main`. Acceptance: the installed `zisp --version` runs
+  - [x] 15.3.3. The README and https://zisp.org/docs/getting-started give the `brew tap` and `brew install` commands. Acceptance: following them on a machine without zisp installs a working `zisp`
 
 Phase 16: zisp.org
 
