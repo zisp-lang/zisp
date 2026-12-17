@@ -860,9 +860,9 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
 
 Phase 14: Repository Badges
 
-- [ ] 14.1. Coverage badge
-  - [ ] 14.1.1. `.github/workflows/ci.yml` runs `zig build coverage` under kcov and uploads `coverage/test/cobertura.xml` to Codecov. Acceptance: Codecov shows a report for the latest commit on `main`
-  - [ ] 14.1.2. The README shows the Codecov badge for `main`. Acceptance: the badge shows the coverage percentage from that report
+- [x] 14.1. Coverage badge
+  - [x] 14.1.1. `.github/workflows/ci.yml` runs `zig build coverage` under kcov and uploads `coverage/test/cobertura.xml` to Codecov. Acceptance: Codecov shows a report for the latest commit on `main`
+  - [x] 14.1.2. The README shows the Codecov badge for `main`. Acceptance: the badge shows the coverage percentage from that report
 - [x] 14.2. Release badge
   - [x] 14.2.1. A GitHub release is published with a tag that matches the `version` in `build.zig.zon`. Acceptance: `https://img.shields.io/github/v/release/zisp-lang/zisp` shows that version
   - [x] 14.2.2. The README shows the release badge. Acceptance: the badge links to the latest release
