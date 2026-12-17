@@ -872,11 +872,11 @@ Phase 14: Repository Badges
 
 Phase 15: Publish on Homebrew
 
-- [ ] 15.1. Release builds
+- [x] 15.1. Release builds
   - [x] 15.1.1. `build.zig.zon` carries a release version and `zisp --version` prints it. Acceptance: a test runs `zisp --version` and checks it against `build.zig.zon`
-  - [ ] 15.1.2. `.github/workflows/release.yml` runs on a pushed `v*` tag, fails when the tag does not match the `build.zig.zon` version, and builds `-Doptimize=ReleaseFast` binaries for aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux. Acceptance: pushing a test tag produces the four binaries as workflow artifacts
-  - [ ] 15.1.3. Each binary is packed as a `.tar.gz` with `LICENSE`, and a `.sha256` file is written next to it. Acceptance: `shasum -a 256 -c` passes on each download
-  - [ ] 15.1.4. The workflow publishes a GitHub release for the tag with the archives and checksums attached. Acceptance: the release page lists all eight files, and each binary run with `--version` prints the tag's version
+  - [x] 15.1.2. `.github/workflows/release.yml` runs on a pushed `v*` tag, fails when the tag does not match the `build.zig.zon` version, and builds `-Doptimize=ReleaseFast` binaries for aarch64-macos, x86_64-macos, x86_64-linux and aarch64-linux. Acceptance: pushing a test tag produces the four binaries as workflow artifacts
+  - [x] 15.1.3. Each binary is packed as a `.tar.gz` with `LICENSE`, and a `.sha256` file is written next to it. Acceptance: `shasum -a 256 -c` passes on each download
+  - [x] 15.1.4. The workflow publishes a GitHub release for the tag with the archives and checksums attached. Acceptance: the release page lists all eight files, and each binary run with `--version` prints the tag's version
 - [ ] 15.2. The tap
   - [ ] 15.2.1. The repository `zisp-lang/homebrew-zisp` exists with `Formula/zisp.rb`. Acceptance: `brew tap zisp-lang/zisp` succeeds
   - [ ] 15.2.2. `scripts/formula.sh <owner/repo> <tag>` writes the formula from the release's archives and checksums: one `url` and `sha256` per macOS and Linux architecture, `head` building from source with Zig 0.17.1, and a `test do` block that runs `zisp --batch --quiet --eval '(+ 1 2)'` and checks that it prints `3`. Acceptance: `brew audit --strict --formula zisp` passes on the result
