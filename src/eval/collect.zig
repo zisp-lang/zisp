@@ -49,7 +49,9 @@ pub fn collect(ev: *Evaluator) !void {
     // A heap with no nursery has nothing for a minor collection to
     // reclaim, so every collection there marks and sweeps.
     const nursery_off = ev.heap.objects.nursery_capacity == 0;
-    const scope: Scope = if (ev.gc_requested or nursery_off or majorDue(ev)) .major else .minor;
+    // Payload storage can belong to tenured objects, which only a major
+    // collection reclaims.
+    const scope: Scope = if (ev.gc_requested or nursery_off or majorDue(ev) or ev.heap.storageDue()) .major else .minor;
     return collectScoped(ev, scope);
 }
 
@@ -125,6 +127,7 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
     try harvestFinalizers(ev);
     if (scope == .major) {
         ev.live_after_major = ev.heap.objects.stats.live_bytes;
+        ev.heap.storage_after_collection = ev.heap.storage_live;
         ev.major_count += 1;
     }
     ev.gc_count += 1;
@@ -471,7 +474,7 @@ pub const NURSERY_VARIABLE = "*GC-NURSERY-BYTES*";
 /// the last cycle.
 pub fn maybeCollect(ev: *Evaluator) !void {
     applyTrigger(ev);
-    if (ev.gc_requested or ev.heap.objects.collectionDue(mayMove(ev))) {
+    if (ev.gc_requested or ev.heap.objects.collectionDue(mayMove(ev)) or ev.heap.storageDue()) {
         const before = heldBytes(ev);
         try collect(ev);
         if (verbose(ev)) {

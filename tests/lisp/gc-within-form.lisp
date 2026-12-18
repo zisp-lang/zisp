@@ -1,0 +1,4 @@
+(progn
+  (gc)
+  (gc)
+  (gc))

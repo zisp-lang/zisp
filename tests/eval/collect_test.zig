@@ -193,17 +193,17 @@ test "the trigger holds off until the threshold is passed" {
     try testing.expectEqual(before, fx.ev.gc_count);
 }
 
-test "gc asks for a collection at the next safe point" {
+test "gc collects where it is called and again at the next safe point" {
     const fx = try Fixture.init(testing.allocator);
     defer fx.deinit(testing.allocator);
     _ = try fx.eval("(setq *gc-trigger* 1000000000)");
     const before = fx.ev.gc_count;
 
     _ = try fx.eval("(gc)");
-    try testing.expectEqual(before, fx.ev.gc_count);
+    try testing.expectEqual(before + 1, fx.ev.gc_count);
 
     try collect.maybeCollect(&fx.ev);
-    try testing.expectEqual(before + 1, fx.ev.gc_count);
+    try testing.expectEqual(before + 2, fx.ev.gc_count);
 }
 
 test "room reports the heap figures" {

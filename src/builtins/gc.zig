@@ -53,12 +53,16 @@ pub fn registerGc(ev: *Evaluator) !void {
     symbol_mod.symbol(verbose).value_cell = value.NIL;
 }
 
-/// Ask for a collection. It runs once the evaluator is back at a top
-/// level form, which is the only point where every live value is known
-/// to a root scan.
+/// Collect the whole heap now, marking and sweeping in place, and copy
+/// the nursery out once the evaluator is back at a top level form, the
+/// only point where every live value is known to a root scan.
 fn gcFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len > 1) return Error.WrongArgCount;
+    ev.gc_requested = true;
+    ev.heap.collecting = true;
+    defer ev.heap.collecting = false;
+    try collect_mod.collect(ev);
     ev.gc_requested = true;
     return value.T;
 }

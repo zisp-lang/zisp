@@ -20,6 +20,7 @@ comptime {
     _ = @import("eval/gc_nursery_trigger_test.zig");
     _ = @import("eval/card_scan_test.zig");
     _ = @import("eval/major_gc_test.zig");
+    _ = @import("eval/gc_storage_test.zig");
     _ = @import("eval/weak_pointer_test.zig");
     _ = @import("eval/finalizer_test.zig");
     _ = @import("eval/gc_stress_test.zig");
@@ -64,6 +65,7 @@ comptime {
     _ = @import("eval/ignore_errors_test.zig");
     _ = @import("eval/special_vars_test.zig");
     _ = @import("builtins/system_test.zig");
+    _ = @import("builtins/integer_scratch_test.zig");
     _ = @import("builtins/format_function_test.zig");
     _ = @import("builtins/streams_test.zig");
     _ = @import("builtins/packages_test.zig");

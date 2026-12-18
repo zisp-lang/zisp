@@ -1,0 +1,6 @@
+(dotimes (i 20000)
+  (logand i 3)
+  (logior i (expt 2 70))
+  (logxor (expt 2 70) i)
+  (ash i 3)
+  (ash (expt 2 70) -3))

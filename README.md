@@ -34,7 +34,7 @@ Homebrew's Zig.
 - Bash, for the scripts under `tests/`
 - Node, for `zig build wasi-test` and `zig build wasm-test`
 - SBCL and CLISP, to compare results with them (`tests/run-corpus-sbcl.sh`,
-  `tests/run-ansi-reference.sh`)
+  `tests/run-ansi-reference.sh`, `tests/run-bench.sh`)
 
 ## Cloning
 
@@ -97,6 +97,22 @@ zig build gc-pause           # the share of a run the collector takes
 zig build boyer              # the collector on cl-bench's Boyer benchmark
 zig build image-cold-start   # starting from a saved image
 ```
+
+`tests/run-bench.sh` runs the cl-bench benchmarks listed in
+`tests/lisp/bench.lisp` under one implementation and writes each one's median
+CPU time to `zig-out/bench-results/<lisp>.txt`. For zisp it first builds a
+ReleaseFast binary into `zig-out/bench/`.
+
+```sh
+tests/run-bench.sh zisp             # zisp, interpreting the sources
+tests/run-bench.sh zisp-compile     # zisp, loading compile-file output
+tests/run-bench.sh sbcl
+tests/run-bench.sh clisp
+REPEATS=1 ONLY="tak boyer" tests/run-bench.sh sbcl
+```
+
+A benchmark that signals an error gets a `NAME error CONDITION` line, and the
+script fails unless that error is listed in it for that implementation.
 
 ## Build options
 

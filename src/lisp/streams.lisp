@@ -3,7 +3,8 @@
 (in-package "COMMON-LISP")
 
 (defun %character-stream-p (stream)
-  (subtypep (stream-element-type stream) 'character))
+  (let ((type (stream-element-type stream)))
+    (or (eq type 'character) (eq type 'base-char) (subtypep type 'character))))
 
 (defun %check-sequence-bounds (start end)
   (unless (and (integerp start) (>= start 0))
@@ -23,10 +24,13 @@
 
 (defun write-sequence (sequence stream &key (start 0) end)
   (%check-sequence-bounds start end)
-  (let ((items (subseq sequence start end)))
-    (if (%character-stream-p stream)
-        (map nil (lambda (c) (write-char c stream)) items)
-        (map nil (lambda (b) (write-byte b stream)) items))
+  (let ((characters (%character-stream-p stream)))
+    (if (and characters (stringp sequence))
+        (write-string sequence stream :start start :end end)
+        (let ((items (subseq sequence start end)))
+          (if characters
+              (map nil (lambda (c) (write-char c stream)) items)
+              (map nil (lambda (b) (write-byte b stream)) items))))
     sequence))
 
 (export '(read-sequence write-sequence))

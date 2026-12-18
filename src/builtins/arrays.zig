@@ -65,6 +65,9 @@ pub fn registerArrays(ev: *Evaluator) !void {
     _ = try ev.defineNative("VECTOR-PUSH-EXTEND", &vectorPushExtendFn);
     _ = try ev.defineNative("VECTOR-POP", &vectorPopFn);
     _ = try ev.defineNative("ADJUST-ARRAY", &adjustArrayFn);
+    _ = try ev.defineNative("%BIT-OPERATION", &bitOperationFn);
+    _ = try ev.defineNative("%FILL-VECTOR", &fillVectorFn);
+    _ = try ev.defineNative("%REPLACE-VECTOR", &replaceVectorFn);
 
     // Intern the element-type names now. Reading user source interns every
     // name it mentions into the current package, so a name first created
@@ -532,6 +535,113 @@ fn setRowMajorArefFn(p: *anyopaque, args: []const Value) Error!Value {
     try checkElement(a.element_type, args[2]);
     heap.setSlot(ev.heap, args[0], try rowMajorOffset(args[0], args[1], a.totalSize()), args[2]);
     return args[2];
+}
+
+/// The operations `bit-and` and its kin apply, in the order the Lisp
+/// side numbers them.
+const BitOperation = enum { @"and", ior, xor, eqv, nand, nor, andc1, andc2, orc1, orc2 };
+
+fn applyBitOperation(operation: BitOperation, a: i64, b: i64) i64 {
+    return 1 & switch (operation) {
+        .@"and" => a & b,
+        .ior => a | b,
+        .xor => a ^ b,
+        .eqv => ~(a ^ b),
+        .nand => ~(a & b),
+        .nor => ~(a | b),
+        .andc1 => ~a & b,
+        .andc2 => a & ~b,
+        .orc1 => ~a | b,
+        .orc2 => a | ~b,
+    };
+}
+
+/// `(%bit-operation operation result array-1 array-2)` stores the
+/// operation's bit for each pair of elements into `result`. The caller
+/// has checked that all three are bit arrays of the same dimensions.
+fn bitOperationFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 4) return Error.WrongArgCount;
+    if (!args[0].isFixnum()) return ev.typeMismatch(args[0], "FIXNUM");
+    const operation = std.enums.fromInt(BitOperation, args[0].toFixnum()) orelse return Error.TypeError;
+    for (args[1..]) |array| _ = try expectArray(ev, array);
+    const result = heap.arrayElements(args[1]);
+    const first = heap.arrayElements(args[2]);
+    const second = heap.arrayElements(args[3]);
+    if (first.len != result.len or second.len != result.len) return Error.TypeError;
+    for (result, first, second) |*out, a, b| {
+        out.* = Value.fromFixnum(applyBitOperation(operation, a.toFixnum(), b.toFixnum()));
+    }
+    return args[1];
+}
+
+/// A one-dimensional array of any element type, as `fill` and `replace`
+/// see it: its length up to the fill pointer.
+fn expectVectorLength(ev: *Evaluator, v: Value) Error!usize {
+    if (heap.isString(v)) return @intCast(heap.asString(v).len);
+    const a = try expectArray(ev, v);
+    if (a.rank != 1) return ev.typeMismatch(v, "VECTOR");
+    return a.activeLen();
+}
+
+fn vectorElement(v: Value, index: usize) Value {
+    if (heap.isString(v)) return Value.fromChar(@intCast(heap.asString(v).allocated()[index]));
+    return heap.arrayElements(v)[index];
+}
+
+fn storeVectorElement(ev: *Evaluator, v: Value, index: usize, element: Value) Error!void {
+    if (heap.isString(v)) {
+        if (!stringAccepts(v, element)) return Error.TypeError;
+        heap.asString(v).allocated()[index] = element.toChar();
+        return;
+    }
+    try checkElement(heap.asArray(v).element_type, element);
+    heap.setSlot(ev.heap, v, index, element);
+}
+
+fn indexArgument(v: Value) Error!usize {
+    if (!v.isFixnum() or v.toFixnum() < 0) return Error.TypeError;
+    return @intCast(v.toFixnum());
+}
+
+/// `(%fill-vector vector item start end)` stores `item` at each index
+/// from `start` below `end`.
+fn fillVectorFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 4) return Error.WrongArgCount;
+    const length = try expectVectorLength(ev, args[0]);
+    const start = try indexArgument(args[2]);
+    const end = try indexArgument(args[3]);
+    if (start > end or end > length) return Error.TypeError;
+    for (start..end) |index| try storeVectorElement(ev, args[0], index, args[1]);
+    return args[0];
+}
+
+/// `(%replace-vector target source start1 start2 count)` copies `count`
+/// elements of `source` from `start2` over `target` from `start1`. A copy
+/// within one vector reads every element before it is overwritten.
+fn replaceVectorFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 5) return Error.WrongArgCount;
+    const target, const source = .{ args[0], args[1] };
+    const target_length = try expectVectorLength(ev, target);
+    const source_length = try expectVectorLength(ev, source);
+    const start1 = try indexArgument(args[2]);
+    const start2 = try indexArgument(args[3]);
+    const count = try indexArgument(args[4]);
+    if (start1 + count > target_length or start2 + count > source_length) return Error.TypeError;
+    if (target.equalsRaw(source) and start1 > start2) {
+        var index = count;
+        while (index > 0) {
+            index -= 1;
+            try storeVectorElement(ev, target, start1 + index, vectorElement(source, start2 + index));
+        }
+    } else {
+        for (0..count) |index| {
+            try storeVectorElement(ev, target, start1 + index, vectorElement(source, start2 + index));
+        }
+    }
+    return target;
 }
 
 // --- introspection ---

@@ -768,18 +768,40 @@ fn identityFor(op: BitwiseOp) i64 {
     };
 }
 
+fn applyFixnumBitwise(op: BitwiseOp, a: i64, b: i64) i64 {
+    return switch (op) {
+        .@"and" => a & b,
+        .ior => a | b,
+        .xor => a ^ b,
+    };
+}
+
 fn bitwiseFn(comptime op: BitwiseOp) function.NativeFn {
     return struct {
         fn f(p: *anyopaque, args: []const Value) Error!Value {
             const ev = evaluator(p);
-            const allocator = ev.heap.allocator;
-            var acc = try Managed.initSet(allocator, identityFor(op));
-            for (args) |a| {
+            var narrow: i64 = identityFor(op);
+            for (args, 0..) |a, i| {
+                try expectInteger(p, a);
+                if (!a.isFixnum()) return wide(ev, p, narrow, args[i..]);
+                narrow = applyFixnumBitwise(op, narrow, a.toFixnum());
+            }
+            return Value.fromFixnum(narrow);
+        }
+
+        fn wide(ev: *Evaluator, p: *anyopaque, start: i64, rest: []const Value) Error!Value {
+            const allocator = ev.heap.storage;
+            var acc = try Managed.initSet(allocator, start);
+            defer acc.deinit();
+            for (rest) |a| {
                 try expectInteger(p, a);
                 var scratch = bignum.Scratch{};
                 var operand = try scratch.view(a).toManaged(allocator);
+                defer operand.deinit();
                 var next = try Managed.init(allocator);
+                errdefer next.deinit();
                 try applyBitwise(op, &next, &acc, &operand);
+                acc.deinit();
                 acc = next;
             }
             return bignum.normalize(ev.heap, acc.toConst());
@@ -814,10 +836,12 @@ fn ashFn(p: *anyopaque, args: []const Value) Error!Value {
         return if (bignum.isNegative(args[0])) Value.fromFixnum(-1) else ZERO;
     }
 
-    const allocator = ev.heap.allocator;
+    const allocator = ev.heap.storage;
     var scratch = bignum.Scratch{};
     var operand = try scratch.view(args[0]).toManaged(allocator);
+    defer operand.deinit();
     var out = try Managed.init(allocator);
+    defer out.deinit();
     if (count >= 0) {
         try out.shiftLeft(&operand, @intCast(count));
     } else {

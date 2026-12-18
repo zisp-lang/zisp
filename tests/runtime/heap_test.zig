@@ -121,3 +121,81 @@ test "storing into a tenured cons marks the card it sits on" {
     heap.setCar(&h, cell, young);
     try std.testing.expect(h.objects.cardMarked(@intFromPtr(bytes.ptr)));
 }
+
+test "a metered heap counts the storage it hands out and takes back" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var buffer: [8192]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    var h = heap.Heap.initSplit(arena.allocator(), fixed.allocator());
+    h.meterStorage();
+    h.meterStorage();
+
+    const block = try h.storage.alloc(u8, 1000);
+    try std.testing.expectEqual(@as(usize, 1000), h.storage_live);
+    try std.testing.expect(h.storage.resize(block, 4000));
+    try std.testing.expectEqual(@as(usize, 4000), h.storage_live);
+    try std.testing.expect(h.storage.resize(block.ptr[0..4000], 500));
+    try std.testing.expectEqual(@as(usize, 500), h.storage_live);
+    const moved = h.storage.remap(block.ptr[0..500], 2000).?;
+    try std.testing.expectEqual(@as(usize, 2000), h.storage_live);
+    h.storage.free(moved);
+    try std.testing.expectEqual(@as(usize, 0), h.storage_live);
+}
+
+test "a metered heap counts nothing for storage its backing refuses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var failing = std.testing.FailingAllocator.init(arena.allocator(), .{
+        .fail_index = 1,
+        .resize_fail_index = 0,
+    });
+    var h = heap.Heap.initSplit(arena.allocator(), failing.allocator());
+    h.meterStorage();
+
+    const block = try h.storage.alloc(u8, 100);
+    try std.testing.expectError(error.OutOfMemory, h.storage.alloc(u8, 100));
+    try std.testing.expect(!h.storage.resize(block, 200));
+    try std.testing.expect(h.storage.remap(block, 200) == null);
+    try std.testing.expectEqual(@as(usize, 100), h.storage_live);
+}
+
+test "storage grown past the trigger and half of what is held makes a collection due" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = heap.Heap.init(arena.allocator());
+    h.meterStorage();
+    h.storage_trigger = 1000;
+
+    _ = try h.storage.alloc(u8, 999);
+    try std.testing.expect(!h.storageDue());
+    _ = try h.storage.alloc(u8, 1);
+    try std.testing.expect(h.storageDue());
+}
+
+test "storage handed out and given back before a collection makes none due" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = heap.Heap.init(arena.allocator());
+    h.meterStorage();
+    h.storage_trigger = 1000;
+
+    for (0..10) |_| {
+        const block = try h.storage.alloc(u8, 500);
+        h.storage.free(block);
+    }
+    try std.testing.expect(!h.storageDue());
+}
+
+test "storage growth smaller than half of what is held makes no collection due" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = heap.Heap.init(arena.allocator());
+    h.meterStorage();
+    h.storage_trigger = 1000;
+    h.storage_after_collection = 10_000;
+    h.storage_live = 10_000;
+
+    _ = try h.storage.alloc(u8, 2000);
+    try std.testing.expect(!h.storageDue());
+}

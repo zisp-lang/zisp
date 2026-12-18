@@ -417,6 +417,10 @@ pub const Collector = struct {
     run: *const fn (context: *anyopaque) anyerror!void,
 };
 
+/// The fewest payload bytes handed out between collections that make
+/// one due on their own.
+pub const STORAGE_TRIGGER: usize = 64 << 20;
+
 pub const Heap = struct {
     /// Scratch space for work a native does while it runs, which is not
     /// given back one allocation at a time.
@@ -438,6 +442,16 @@ pub const Heap = struct {
     /// Values held by whatever is running: call arguments, and anything
     /// a Zig function keeps across an allocation.
     stack: stack_mod.Stack,
+    /// What `storage` hands out from once `meterStorage` has put the
+    /// counting allocator in its place.
+    storage_backing: ?std.mem.Allocator = null,
+    /// Payload bytes held by objects that are not yet reclaimed.
+    storage_live: usize = 0,
+    /// `storage_live` when the last major collection ended. An array's storage
+    /// is not in the object regions, so without this a loop that makes
+    /// large arrays and drops them never makes a collection due.
+    storage_after_collection: usize = 0,
+    storage_trigger: usize = STORAGE_TRIGGER,
 
     pub fn init(allocator: std.mem.Allocator) Heap {
         return initSplit(allocator, allocator);
@@ -463,6 +477,66 @@ pub const Heap = struct {
         return self.stack.open();
     }
 
+    /// Count what `storage` hands out and takes back, so payload bytes
+    /// make a collection due the way object bytes do. The heap must stay
+    /// at this address from here on.
+    pub fn meterStorage(self: *Heap) void {
+        if (self.storage_backing != null) return;
+        self.storage_backing = self.storage;
+        self.storage = .{ .ptr = self, .vtable = &metered_vtable };
+    }
+
+    /// Whether payload storage has grown enough since the last major
+    /// collection to make another one due: by half of what that collection
+    /// left, and by at least `storage_trigger`.
+    pub fn storageDue(self: *const Heap) bool {
+        const held = self.storage_after_collection + self.objects.stats.live_bytes;
+        const grown = self.storage_live -| self.storage_after_collection;
+        return grown >= @max(self.storage_trigger, held / 2);
+    }
+
+    const metered_vtable: std.mem.Allocator.VTable = .{
+        .alloc = meteredAlloc,
+        .resize = meteredResize,
+        .remap = meteredRemap,
+        .free = meteredFree,
+    };
+
+    fn metered(ptr: *anyopaque) *Heap {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn noteStorage(self: *Heap, old_len: usize, new_len: usize) void {
+        self.storage_live = (self.storage_live + new_len) -| old_len;
+    }
+
+    fn meteredAlloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self = metered(ptr);
+        const memory = self.storage_backing.?.rawAlloc(len, alignment, ret_addr) orelse return null;
+        self.noteStorage(0, len);
+        return memory;
+    }
+
+    fn meteredResize(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self = metered(ptr);
+        if (!self.storage_backing.?.rawResize(memory, alignment, new_len, ret_addr)) return false;
+        self.noteStorage(memory.len, new_len);
+        return true;
+    }
+
+    fn meteredRemap(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self = metered(ptr);
+        const moved = self.storage_backing.?.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+        self.noteStorage(memory.len, new_len);
+        return moved;
+    }
+
+    fn meteredFree(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self = metered(ptr);
+        self.storage_backing.?.rawFree(memory, alignment, ret_addr);
+        self.noteStorage(memory.len, 0);
+    }
+
     /// What runs ahead of every allocation: a collection when young
     /// space has run out, and another when torture is on so what comes
     /// back is safe until the next one.
@@ -478,7 +552,7 @@ pub const Heap = struct {
     /// makes.
     fn maybeReclaim(self: *Heap) void {
         if (self.collecting) return;
-        if (!self.objects.nurseryDue()) return;
+        if (!self.objects.nurseryDue() and !self.storageDue()) return;
         const collector = self.collector orelse return;
         self.collecting = true;
         defer self.collecting = false;

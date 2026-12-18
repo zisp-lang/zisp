@@ -781,6 +781,7 @@ pub const Evaluator = struct {
     /// the torture setting needs.
     fn installCollector(self: *Evaluator) void {
         self.collector_installed = true;
+        self.heap.meterStorage();
         self.heap.collector = .{ .context = @ptrCast(self), .run = &runCollection };
     }
 

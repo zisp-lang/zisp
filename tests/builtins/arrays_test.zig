@@ -670,3 +670,81 @@ test "vector-push-extend on a displaced vector keeps the elements it was displac
         \\  (and (equalp a2 #(2 3 9)) (equalp a1 #(1 2 3 4)) (null (array-displacement a2))))
     );
 }
+
+test "the bit operation native stores each operation's bits into the result" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr(
+        "(defvar *a* (make-array 4 :initial-contents '(0 0 1 1)))" ++
+            "(defvar *b* (make-array 4 :initial-contents '(0 1 0 1)))" ++
+            "(defvar *r* (make-array 4))" ++
+            "(defun bits (operation) (cl::%bit-operation operation *r* *a* *b*)" ++
+            "  (+ (* 8 (aref *r* 0)) (* 4 (aref *r* 1)) (* 2 (aref *r* 2)) (aref *r* 3)))",
+    );
+    const expected = [_]i64{ 1, 7, 6, 9, 14, 8, 4, 2, 13, 11 };
+    for (expected, 0..) |bits, operation| {
+        var buf: [32]u8 = undefined;
+        const src = try std.fmt.bufPrint(&buf, "(bits {d})", .{operation});
+        try fx.expectFix(src, bits);
+    }
+}
+
+test "the bit operation native rejects what is not an operation and arrays that do not match" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectErr(Error.WrongArgCount, "(cl::%bit-operation 0 (make-array 1) (make-array 1))");
+    try fx.expectErr(Error.TypeError, "(cl::%bit-operation 'and (make-array 1) (make-array 1) (make-array 1))");
+    try fx.expectErr(Error.TypeError, "(cl::%bit-operation 10 (make-array 1) (make-array 1) (make-array 1))");
+    try fx.expectErr(Error.TypeError, "(cl::%bit-operation 0 (make-array 1) 7 (make-array 1))");
+    try fx.expectErr(Error.TypeError, "(cl::%bit-operation 0 (make-array 1) (make-array 2) (make-array 1))");
+    try fx.expectErr(Error.TypeError, "(cl::%bit-operation 0 (make-array 1) (make-array 1) (make-array 2))");
+}
+
+test "the fill native stores the item over a range of a vector or string" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectFix("(let ((v (make-array 3 :initial-element 0))) (cl::%fill-vector v 5 1 3) (+ (aref v 0) (aref v 1) (aref v 2)))", 10);
+    try fx.expectText("(cl::%fill-vector (make-string 3 :initial-element #\\a) #\\b 0 2)", "bba");
+}
+
+test "the fill native rejects what is not a vector, a bad range, and an item the vector cannot hold" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectErr(Error.WrongArgCount, "(cl::%fill-vector (make-array 1) 0 0)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector 7 0 0 0)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array '(2 2)) 0 0 0)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array 2) 0 -1 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array 2) 0 'a 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array 2) 0 2 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array 2) 0 0 3)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-string 2) 0 0 2)");
+    try fx.expectErr(Error.TypeError, "(cl::%fill-vector (make-array 2 :element-type 'bit) 2 0 2)");
+}
+
+test "the replace native copies between vectors and strings and within one vector" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectText("(cl::%replace-vector (make-string 4 :initial-element #\\a) \"xy\" 1 0 2)", "axya");
+    try fx.expectFix("(let ((v (make-array 2 :initial-element 0))) (cl::%replace-vector v \"ab\" 0 0 2) (char-code (aref v 1)))", 98);
+    try fx.expectFix(
+        "(let ((v (make-array 4 :initial-contents '(1 2 3 4)))) (cl::%replace-vector v v 1 0 3) " ++
+            "(+ (* 1000 (aref v 0)) (* 100 (aref v 1)) (* 10 (aref v 2)) (aref v 3)))",
+        1123,
+    );
+    try fx.expectFix(
+        "(let ((v (make-array 4 :initial-contents '(1 2 3 4)))) (cl::%replace-vector v v 0 1 3) " ++
+            "(+ (* 1000 (aref v 0)) (* 100 (aref v 1)) (* 10 (aref v 2)) (aref v 3)))",
+        2344,
+    );
+}
+
+test "the replace native rejects ranges past either vector's end" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectErr(Error.WrongArgCount, "(cl::%replace-vector (make-array 1) (make-array 1) 0 0)");
+    try fx.expectErr(Error.TypeError, "(cl::%replace-vector 7 (make-array 1) 0 0 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%replace-vector (make-array 1) 7 0 0 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%replace-vector (make-array 1) (make-array 1) 1 0 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%replace-vector (make-array 1) (make-array 1) 0 1 1)");
+    try fx.expectErr(Error.TypeError, "(cl::%replace-vector (make-string 1) (make-array 1) 0 0 1)");
+}

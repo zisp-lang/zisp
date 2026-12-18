@@ -52,21 +52,16 @@ pub fn normalize(h: *Heap, n: Const) !Value {
     return h.allocBignum(n);
 }
 
-/// A `Managed` to compute into, backed by the heap so its limbs can be
-/// handed straight to `normalize`.
-pub fn scratchManaged(h: *Heap) !Managed {
-    return Managed.init(h.allocator);
-}
-
 /// Parse an integer lexeme of any size. Returns null when the digits do
 /// not form a valid number in that radix.
 pub fn parse(h: *Heap, digits: []const u8, radix: u8, negative: bool) !?Value {
-    const text = try h.allocator.alloc(u8, digits.len + @intFromBool(negative));
-    defer h.allocator.free(text);
+    const text = try h.storage.alloc(u8, digits.len + @intFromBool(negative));
+    defer h.storage.free(text);
     if (negative) text[0] = '-';
     for (digits, text[@intFromBool(negative)..]) |c, *out| out.* = std.ascii.toLower(c);
 
-    var managed = try Managed.init(h.allocator);
+    var managed = try Managed.init(h.storage);
+    defer managed.deinit();
     managed.setString(radix, text) catch return null;
     return try normalize(h, managed.toConst());
 }
