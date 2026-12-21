@@ -60,11 +60,11 @@ Establish the project skeleton and the lowest-level data representation everythi
   - [x] 0.7.2. `tests/run-ansi.sh` harness stub committed (categories enumerated, prerequisite checks, TODO markers for invocation)
   - [x] 0.7.3. `docs/ansi-test.md` explaining how to run, how categories map to phases, where the rt framework lives
   - [x] 0.7.4. Submodule clone / update instructions in README
-- [ ] 0.8. Logging and tracing
+- [x] 0.8. Logging and tracing
   - [x] 0.8.1. Categorical logger: `gc`, `reader`, `eval`, `compile`, `cli`
-  - [x] 0.8.2. Compile-out at `ReleaseFast`, full at `Debug`, selectable at `ReleaseSafe` via env var
+  - [x] 0.8.2. Compile-out at `ReleaseFast`. In `Debug` and `ReleaseSafe` the `ZISP_LOG` env var picks the categories
   - [x] 0.8.3. `*trace-output*` placeholder (real version Phase 4 once streams exist)
-  - [ ] 0.8.4. The runtime logger writes to `*trace-output*`, replacing the `trace_output_stream` placeholder in `src/runtime/log.zig`. Acceptance: with the `gc` category on, binding `*trace-output*` to a string stream captures the collector's log lines
+  - [x] 0.8.4. The runtime logger writes to `*trace-output*`, replacing the `trace_output_stream` placeholder in `src/runtime/log.zig`. Acceptance: with the `gc` category on, binding `*trace-output*` to a string stream captures the collector's log lines
 - [x] 0.9. Documentation scaffold
   - [x] 0.9.1. `docs/` directory with `tagging.md`, `cli.md`, `ansi-test.md` stubs
   - [x] 0.9.2. README updated with build / test / run instructions

@@ -20,6 +20,7 @@ const heap_mod = @import("../runtime/heap.zig");
 const env_mod = @import("env.zig");
 const function = @import("function.zig");
 const eval_mod = @import("eval.zig");
+const log = @import("../runtime/log.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -84,8 +85,7 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
     // that got that far has nothing left to mark or sweep.
     if (scope == .minor and moving) {
         try harvestFinalizers(ev);
-        ev.gc_count += 1;
-        ev.gc_requested = false;
+        finishCollection(ev, scope);
         return;
     }
 
@@ -130,8 +130,15 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
         ev.heap.storage_after_collection = ev.heap.storage_live;
         ev.major_count += 1;
     }
+    finishCollection(ev, scope);
+}
+
+fn finishCollection(ev: *Evaluator, scope: Scope) void {
     ev.gc_count += 1;
     ev.gc_requested = false;
+    log.log(.gc, "{s} collection {d}: {d} bytes live", .{
+        @tagName(scope), ev.gc_count, heldBytes(ev),
+    });
 }
 
 /// Every frame a closure captured, for a collection that reaches only the

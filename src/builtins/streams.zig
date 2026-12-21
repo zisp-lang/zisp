@@ -19,6 +19,7 @@ const fs = @import("fs.zig");
 const bignum = @import("../runtime/bignum.zig");
 const readtables = @import("readtables.zig");
 const readtable = @import("../reader/readtable.zig");
+const log = @import("../runtime/log.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -87,6 +88,7 @@ pub fn registerStreams(ev: *Evaluator) !void {
         _ = try ev.interner.internKeyword(n);
     }
     try bindStandardStreams(ev);
+    log.sink = .{ .context = ev, .write = &writeTraceLine };
 }
 
 fn boolv(b: bool) Value {
@@ -163,6 +165,17 @@ fn bindStandardStreams(ev: *Evaluator) !void {
         synonym.target = terminal;
         defineStandardStream(try ev.interner.intern(n), try ev.heap.allocStream(synonym));
     }
+}
+
+/// A log line goes to whatever `*trace-output*` holds when it is
+/// written. A failed write drops the line rather than the work that
+/// logged it.
+fn writeTraceLine(context: *anyopaque, line: []const u8) void {
+    const ev = evaluator(context);
+    const name = ev.interner.lookup("*TRACE-OUTPUT*") orelse unreachable;
+    const bound = ev.env.lookupValue(name) orelse return;
+    if (!heap.isStream(bound)) return;
+    emitBytes(ev, heap.asStream(bound), line) catch return;
 }
 
 fn defineStandardStream(name: Value, stream: Value) void {

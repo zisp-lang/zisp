@@ -14,6 +14,7 @@ const vm_mod = @import("../compiler/vm.zig");
 const compiler_mod = @import("../compiler/compiler.zig");
 const bytecode = @import("../compiler/bytecode.zig");
 const equality = @import("../runtime/equality.zig");
+const log = @import("../runtime/log.zig");
 
 const Value = value.Value;
 const Heap = heap_mod.Heap;
@@ -292,6 +293,9 @@ pub const Evaluator = struct {
     pub const Finalizer = struct { object: Value, action: Value };
 
     pub fn deinit(self: *Evaluator) void {
+        if (log.sink) |installed| {
+            if (installed.context == @as(*anyopaque, self)) log.sink = null;
+        }
         if (self.vm) |machine_state| machine_state.deinit();
         self.codes.deinit(self.allocator);
         self.natives.deinit(self.allocator);

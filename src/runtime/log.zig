@@ -1,22 +1,14 @@
 //! Categorical runtime logger.
 //!
-//! Five categories — gc, reader, eval, compile, cli — each independently
-//! togglable.
+//! The categories are gc, reader, eval, compile, and cli, each turned on
+//! separately.
 //!
-//! Compile-time gating by build mode:
+//! In Debug and ReleaseSafe each call checks an atomic flag that the
+//! ZISP_LOG environment variable sets at startup. In ReleaseFast and
+//! ReleaseSmall every call site compiles to nothing.
 //!
-//!   Debug        — every category on; calls always emit.
-//!   ReleaseSafe  — calls compile in but each category checks an atomic flag
-//!                  populated from the ZISP_LOG env var at startup.
-//!   ReleaseFast  — every call site comptime-elides to a no-op.
-//!
-//! The runtime cost of a disabled category in ReleaseSafe is one relaxed atomic
-//! load + branch; in ReleaseFast it's literally zero.
-//!
-//! `*trace-output*` (CLHS) is the Lisp-visible binding for trace output. It
-//! is not yet wired up — that waits for streams; for now we expose a
-//! placeholder hook at `trace_output_stream` that the eventual stream-aware
-//! version will replace.
+//! A line goes to the installed sink, which an evaluator points at
+//! `*trace-output*`. With no sink installed the line is dropped.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -31,8 +23,7 @@ pub const Category = enum {
 
 const N_CATEGORIES = @typeInfo(Category).@"enum".field_names.len;
 
-/// Per-category enabled flags. Only consulted in ReleaseSafe; the other modes
-/// short-circuit at comptime.
+/// Per-category enabled flags.
 var enabled: [N_CATEGORIES]std.atomic.Value(bool) = blk: {
     var arr: [N_CATEGORIES]std.atomic.Value(bool) = undefined;
     for (&arr) |*slot| slot.* = std.atomic.Value(bool).init(false);
@@ -43,10 +34,7 @@ var enabled: [N_CATEGORIES]std.atomic.Value(bool) = blk: {
 /// comma-separated names, or `all` to enable everything. Unknown names
 /// are ignored.
 ///
-/// In Debug and ReleaseFast it does nothing, since those modes do not
-/// consult the flags.
 pub fn enableNamed(list: []const u8) void {
-    if (builtin.mode != .safe) return;
     var it = std.mem.splitScalar(u8, list, ',');
     while (it.next()) |name| {
         const trimmed = std.mem.trim(u8, name, " \t");
@@ -68,26 +56,35 @@ pub fn setEnabled(cat: Category, on: bool) void {
 
 pub fn isEnabled(cat: Category) bool {
     return switch (builtin.mode) {
-        .Debug => true,
-        .ReleaseFast, .ReleaseSmall => false,
-        .ReleaseSafe => enabled[@backingInt(cat)].load(.monotonic),
+        .fast, .small => false,
+        .debug, .safe => enabled[@backingInt(cat)].load(.monotonic),
     };
 }
 
-/// Emit a log line for `cat`. No-op when the category is disabled. The format
-/// string is comptime so disabled call sites really do generate nothing in
-/// ReleaseFast.
+/// Where log lines go: one line at a time, ending in its newline.
+pub const Sink = struct {
+    context: *anyopaque,
+    write: *const fn (context: *anyopaque, line: []const u8) void,
+};
+
+pub var sink: ?Sink = null;
+
+/// The longest line a sink is handed, not counting the newline. A longer
+/// one is cut off.
+pub const MAX_LINE = 512;
+
 pub fn log(comptime cat: Category, comptime fmt: []const u8, args: anytype) void {
-    if (comptime builtin.mode == .ReleaseFast or builtin.mode == .ReleaseSmall) return;
+    if (comptime builtin.mode == .fast or builtin.mode == .small) return;
     if (!isEnabled(cat)) return;
-    std.debug.print("[" ++ @tagName(cat) ++ "] " ++ fmt ++ "\n", args);
+    var buffer: [MAX_LINE + 1]u8 = undefined;
+    var line: std.Io.Writer = .fixed(buffer[0..MAX_LINE]);
+    line.print("[" ++ @tagName(cat) ++ "] " ++ fmt, args) catch {};
+    const length = line.buffered().len;
+    buffer[length] = '\n';
+    const target = sink orelse return;
+    target.write(target.context, buffer[0 .. length + 1]);
 }
 
 fn categoryFromName(name: []const u8) ?Category {
     return std.meta.stringToEnum(Category, name);
 }
-
-/// This will be replaced with a real stream once `*standard-output*` and
-/// friends exist. For now nothing reads it; the placeholder exists so the
-/// stream-aware version has a concrete landing site to grep for.
-pub var trace_output_stream: ?*anyopaque = null;
