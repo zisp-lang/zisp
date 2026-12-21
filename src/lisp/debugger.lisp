@@ -3,8 +3,8 @@
 ;;;
 ;;; The debugger reads from `*debug-io*`, which in the REPL reads on from
 ;;; where the REPL's own input has got to. An integer invokes the restart
-;;; listed under it, `:r NAME` the restart of that name, `:b` prints the
-;;; backtrace, and any other
+;;; listed under it, `:r NAME` or a keyword such as `:abort` the innermost
+;;; restart of that name, `:b` prints the backtrace, and any other
 ;;; form is evaluated in the lexical environment the condition was
 ;;; signaled in, with its values printed. The end of the input, or input
 ;;; that does not read, leaves through the innermost `abort` restart.
@@ -141,6 +141,8 @@ here."
                  (if restart
                      (invoke-restart-interactively restart)
                      (format stream ";; No restart named ~a.~%" name))))
+              ((and (keywordp input) (%restart-named input restarts))
+               (invoke-restart-interactively (%restart-named input restarts)))
               (t (%debugger-evaluate input site-depth level stream)))))))
 
 (defun %failure-report (caught)

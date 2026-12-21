@@ -1,0 +1,30 @@
+;; Debugger entered on SIMPLE-ERROR:
+;;   Disk quota exceeded.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> ;; Aborted.
+3
+;; Debugger entered on SIMPLE-ERROR:
+;;   Size 9000 is too large.
+;; Restarts:
+;;   0: [CONTINUE] Use the default size.
+;;   1: [ABORT] Return to the top level.
+Debug> NIL
+7
+;; Debugger entered on SIMPLE-ERROR:
+;;   Outer failure.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> ;; Debugger entered on SIMPLE-ERROR:
+;;   Inner failure.
+;; Restarts:
+;;   0: [ABORT] Return to debug level 1.
+;;   1: [ABORT] Return to the top level.
+Debug[2]> Debug> ;; Aborted.
+;; Debugger entered on SIMPLE-ERROR:
+;;   Last failure.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> :RETRY
+Debug> ;; Aborted.
+11

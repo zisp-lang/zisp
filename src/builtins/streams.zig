@@ -847,11 +847,6 @@ fn expectOutput(s: *Stream) Error!void {
 /// Text already read is dropped first.
 pub fn fillConsole(ev: *Evaluator, s: *Stream) Error!bool {
     const source = ev.console_source orelse return false;
-    if (s.position >= s.input.len and s.pending == null) {
-        ev.console_buffer.clearRetainingCapacity();
-        s.input = ev.console_buffer.items;
-        s.position = 0;
-    }
     const line = source.takeDelimiterInclusive('\n') catch |e| switch (e) {
         error.EndOfStream, error.StreamTooLong => blk: {
             const rest = source.buffered();
@@ -861,6 +856,10 @@ pub fn fillConsole(ev: *Evaluator, s: *Stream) Error!bool {
         error.ReadFailed => return false,
     };
     if (line.len == 0) return false;
+    if (s.position >= s.input.len and s.pending == null) {
+        ev.console_buffer.clearRetainingCapacity();
+        s.position = 0;
+    }
     try ev.console_buffer.appendSlice(ev.allocator, line);
     s.input = ev.console_buffer.items;
     return true;

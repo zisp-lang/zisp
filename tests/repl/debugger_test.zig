@@ -48,3 +48,18 @@ test "with no restarts the debugger evaluates forms until the input ends" {
 test "break continues with nil and bypasses handlers" {
     try expectSession(@embedFile("../lisp/debugger-break.lisp"), @embedFile("../lisp/debugger-break.expected"));
 }
+
+test "a keyword naming a restart invokes it" {
+    try expectSession(@embedFile("../lisp/debugger-restart-keyword.lisp"), @embedFile("../lisp/debugger-restart-keyword.expected"));
+}
+
+test "the end of console input leaves nested debuggers and ends the REPL" {
+    var aw = std.Io.Writer.Allocating.init(testing.allocator);
+    defer aw.deinit();
+    const repl = try zisp.repl.Repl.init(testing.allocator, &aw.writer, std.testing.io);
+    defer repl.deinit();
+    var console: std.Io.Reader = .fixed(@embedFile("../lisp/debugger-console-end.lisp"));
+    repl.ev.console_source = &console;
+    try repl.run("");
+    try testing.expectEqualStrings(@embedFile("../lisp/debugger-console-end.expected"), aw.written());
+}
