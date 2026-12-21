@@ -18,6 +18,7 @@ pub const eval = @import("eval.zig");
 pub const builtins = @import("builtins/builtins.zig");
 pub const compiler = @import("compiler/compiler.zig");
 pub const repl = @import("repl/repl.zig");
+pub const line_editor = @import("repl/line_editor.zig");
 pub const build_options = @import("build_options");
 
 pub const Value = value.Value;

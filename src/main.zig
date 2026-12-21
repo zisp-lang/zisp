@@ -70,7 +70,9 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
 
     var in_buf: [4096]u8 = undefined;
     var stdin_reader = std.Io.File.Reader.initStreaming(std.Io.File.stdin(), io, &in_buf);
-    repl.ev.console_source = &stdin_reader.interface;
+    var editor: ?LineEditor = null;
+    defer if (comptime line_editing) if (editor) |*line_editor| line_editor.deinit();
+    repl.ev.console_source = try consoleSource(gpa, io, out, &in_buf, &stdin_reader, &editor);
 
     for (plan.ops) |op| {
         const result = switch (op) {
@@ -158,11 +160,37 @@ fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
 
     var in_buf: [4096]u8 = undefined;
     var stdin_reader = std.Io.File.Reader.initStreaming(std.Io.File.stdin(), io, &in_buf);
-    repl.ev.console_source = &stdin_reader.interface;
+    var editor: ?LineEditor = null;
+    defer if (comptime line_editing) if (editor) |*line_editor| line_editor.deinit();
+    repl.ev.console_source = try consoleSource(gpa, io, out, &in_buf, &stdin_reader, &editor);
 
     try runInteractive(repl, out);
     try out.flush();
     return repl.ev.quit_code orelse @backingInt(cli.ExitCode.success);
+}
+
+const line_editing = builtin.os.tag != .wasi;
+const LineEditor = if (line_editing) zisp.line_editor.LineEditor else void;
+
+/// The REPL's console input: lines edited at the terminal when standard
+/// input and output are both terminals, otherwise standard input as it
+/// comes.
+fn consoleSource(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    out: *std.Io.Writer,
+    buffer: []u8,
+    stdin_reader: *std.Io.File.Reader,
+    editor: *?LineEditor,
+) !*std.Io.Reader {
+    if (comptime line_editing) {
+        const stdin = std.Io.File.stdin();
+        if (try stdin.isTty(io) and try std.Io.File.stdout().isTty(io)) {
+            editor.* = .init(gpa, stdin.handle, out, buffer);
+            return &editor.*.?.interface;
+        }
+    }
+    return &stdin_reader.interface;
 }
 
 fn runInteractive(repl: *zisp.repl.Repl, out: *std.Io.Writer) !void {
