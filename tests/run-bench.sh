@@ -2,7 +2,9 @@
 #
 # Run the vendor/cl-bench benchmarks listed in tests/lisp/bench.lisp under
 # one implementation and write one "NAME SECONDS" line per benchmark: the
-# median CPU time of REPEATS runs after a warm-up run.
+# median CPU time of REPEATS runs after a warm-up run. After the warm-up,
+# the benchmark's check in tests/lisp/bench.lisp compares what it computed
+# with a known value and signals BENCHMARK-MISMATCH when they differ.
 #
 #   tests/run-bench.sh zisp            # zisp, interpreting the sources
 #   tests/run-bench.sh zisp-compile    # zisp, loading compile-file fasls

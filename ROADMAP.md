@@ -1,6 +1,6 @@
 # Roadmap
 
-Zisp is a Common Lisp implementation written in Zig, targeting the ANSI INCITS 226-1994 standard. This roadmap is **compliance-driven**: each phase is gated by a slice of the [ansi-test](https://gitlab.common-lisp.net/ansi-test/ansi-test) suite that the implementation must pass before moving on.
+Zisp is a Common Lisp implementation written in Zig, targeting the ANSI INCITS 226-1994 standard. This roadmap is **compliance-driven**: each phase requires a slice of the [ansi-test](https://gitlab.common-lisp.net/ansi-test/ansi-test) suite that the implementation must pass before moving on.
 
 The phases below are sequential. Earlier phases establish the runtime substrate; later phases lean on it.
 
@@ -60,10 +60,11 @@ Establish the project skeleton and the lowest-level data representation everythi
   - [x] 0.7.2. `tests/run-ansi.sh` harness stub committed (categories enumerated, prerequisite checks, TODO markers for invocation)
   - [x] 0.7.3. `docs/ansi-test.md` explaining how to run, how categories map to phases, where the rt framework lives
   - [x] 0.7.4. Submodule clone / update instructions in README
-- [x] 0.8. Logging and tracing
+- [ ] 0.8. Logging and tracing
   - [x] 0.8.1. Categorical logger: `gc`, `reader`, `eval`, `compile`, `cli`
   - [x] 0.8.2. Compile-out at `ReleaseFast`, full at `Debug`, selectable at `ReleaseSafe` via env var
   - [x] 0.8.3. `*trace-output*` placeholder (real version Phase 4 once streams exist)
+  - [ ] 0.8.4. The runtime logger writes to `*trace-output*`, replacing the `trace_output_stream` placeholder in `src/runtime/log.zig`. Acceptance: with the `gc` category on, binding `*trace-output*` to a string stream captures the collector's log lines
 - [x] 0.9. Documentation scaffold
   - [x] 0.9.1. `docs/` directory with `tagging.md`, `cli.md`, `ansi-test.md` stubs
   - [x] 0.9.2. README updated with build / test / run instructions
@@ -82,7 +83,7 @@ A round-trippable reader/printer is the first externally visible milestone.
   - [x] 1.1.3. Block comments (`#| ... |#`) with proper nesting
   - [x] 1.1.4. Integer literals (decimal, with optional sign)
   - [x] 1.1.5. Radix prefixes: `#b`, `#o`, `#x`, `#nnR`
-  - [x] 1.1.6. Float literals (`1.0`, `1e10`, `1.5d0`). Acceptance: 100-value corpus in `tests/lisp/float-literal-corpus.lisp` covering normal floats, subnormals, smallest/largest representable, precision-edge cases (e.g. `1.0000001`), exponent variants (`e`, `s`, `f`, `d`, `l`); each parses to the bitwise-exact `f32`/`f64` SBCL produces. Tokenizer recognizes the lexeme; numeric value parsing waits for this bullet's corpus gate.
+  - [x] 1.1.6. Float literals (`1.0`, `1e10`, `1.5d0`). Acceptance: 100-value corpus in `tests/lisp/float-literal-corpus.lisp` covering normal floats, subnormals, smallest/largest representable, precision-edge cases (e.g. `1.0000001`), exponent variants (`e`, `s`, `f`, `d`, `l`); each parses to the bitwise-exact `f32`/`f64` SBCL produces. Tokenizer recognizes the lexeme; numeric value parsing waits until this bullet's corpus passes.
   - [x] 1.1.7. Ratio literals (`1/2`) — unevaluated until Phase 4
   - [x] 1.1.8. String literals with `\"` and `\\` escapes
   - [x] 1.1.9. Character literals: `#\a`, `#\Space`, `#\Newline`, `#\Tab`, `#\U+XXXX`
@@ -178,10 +179,12 @@ A tree-walking evaluator sufficient to run hand-written Lisp.
   - [x] 2.5.7. `not`, `and` (special form), `or` (special form), `when`, `unless`, `cond` (as macros once Phase 3 lands)
   - [x] 2.5.8. `funcall`, `apply`
   - [x] 2.5.9. `mapcar`, `mapc`, `mapcan` over lists, INCLUDING multi-list forms: `(mapcar #'+ '(1 2 3) '(10 20 30)) => (11 22 33)`; stops at shortest list. Sequence-generic `map`/`map-into` come at 4.2 once vectors exist
-- [x] 2.6. REPL
+- [ ] 2.6. REPL
   - [x] 2.6.1. Read–eval–print loop in `src/repl/`
   - [x] 2.6.2. `*`, `**`, `***` and `+`, `++`, `+++` history variables
-  - [x] 2.6.3. Error → break loop with `:abort` and `:continue` options (full version Phase 6)
+  - [ ] 2.6.3. Error → break loop with `:abort` and `:continue` options (full version Phase 6)
+  - [ ] 2.6.4. Line editing in the interactive REPL when input is a terminal: moving the cursor with the arrow keys, deleting and inserting within the line, and recalling earlier lines with up and down. Input that is not a terminal is read as it is now. Acceptance: a test drives the REPL through a pseudo-terminal, edits a line with the arrow keys, recalls the previous line, and gets the results of the edited forms
+  - [ ] 2.6.5. Ctrl-C interrupts the running form and enters the debugger with a restart that resumes it and one that returns to the top level, instead of ending the process. Acceptance: a test drives the REPL through a pseudo-terminal, starts `(loop)`, sends SIGINT, picks the top-level restart, and evaluates `(+ 1 2)` to get `3`
 - [x] 2.7. Driver / CLI surface (Phase 2 expansion)
   - [x] 2.7.1. `--eval EXPR` / `-e` — read, eval, print, repeat for each occurrence
   - [x] 2.7.2. `--load FILE` / `-l` — load a Lisp file
@@ -310,7 +313,7 @@ Fill out the type system so real CL programs can load.
   - [x] 4.2.4. `find`, `find-if`, `find-if-not`, `position`, `position-if`
   - [x] 4.2.5. `remove`, `remove-if`, `delete`, `delete-if` (and `-not` variants)
   - [x] 4.2.6. `substitute`, `nsubstitute`
-  - [x] 4.2.7. `sort`, `stable-sort`, `merge`. `sort` is destructive, not required to be stable; `stable-sort` IS stable. Acceptance: `tests/lisp/stable-sort.lisp` sorts 1000 `(key index)` pairs by key — for every pair of equal-key elements, the index ordering is preserved (stability gate). `:key` and `:test` honored on all three; `merge` preserves stability when both inputs are sorted
+  - [x] 4.2.7. `sort`, `stable-sort`, `merge`. `sort` is destructive, not required to be stable; `stable-sort` IS stable. Acceptance: `tests/lisp/stable-sort.lisp` sorts 1000 `(key index)` pairs by key — for every pair of equal-key elements, the index ordering is preserved (the stability check). `:key` and `:test` honored on all three; `merge` preserves stability when both inputs are sorted
   - [x] 4.2.8. `concatenate`, `reverse`, `nreverse`
 - [x] 4.3. Vectors and arrays
   - [x] 4.3.1. One-dimensional vectors with element-type and fill-pointer support
@@ -348,12 +351,13 @@ Fill out the type system so real CL programs can load.
   - [x] 4.5.7. Numeric contagion rules (integer + float → float)
   - [x] 4.5.8. `gcd`, `lcm`, `expt` (including edge cases: `(expt 0 0) => 1`, `(expt -2 1/2)` returns complex, `(expt 2 1000)` returns bignum), `isqrt`, `sqrt`, `log` (1-arg natural log; 2-arg arbitrary base; `(log 0)` signals `arithmetic-error`), `exp`, `sin`/`cos`/`tan`/`asin`/`acos`/`atan` (2-arg `atan` with proper quadrant handling), `sinh`/`cosh`/`tanh` and inverses. Acceptance: `vendor/ansi-test/numbers/` transcendental files (count, embed) ≥ 85% pass rate
   - [x] 4.5.9. `random` and `*random-state*`
-- [x] 4.6. Characters
+- [ ] 4.6. Characters
   - [x] 4.6.1. Character object distinct from fixnum
   - [x] 4.6.2. `char-code`, `code-char`, `char-name`, `name-char`
   - [x] 4.6.3. `alpha-char-p`, `alphanumericp`, `digit-char-p`, `upper-case-p`, `lower-case-p`
-  - [x] 4.6.4. Full Unicode case mapping. Acceptance: 50 cases in `tests/lisp/unicode-cases.lisp` pass, MUST include: Turkish locale i/I/ı/İ pair behavior, German ß ↔ SS round-trip, Greek final sigma context (ς in word-final, σ elsewhere), ligatures (ﬃ → FFI), combining marks (composed vs decomposed equivalence), surrogate pair edge cases at the BMP boundary, and at least 5 cases from `SpecialCasing.txt` that Zig's stdlib doesn't handle (forces manual port of those rows). NOT bail-able to "ASCII + BMP" — the Turkish and ligature cases are explicit gates
-- [x] 4.7. Pathnames and streams
+  - [x] 4.6.4. Full Unicode case mapping. Acceptance: 50 cases in `tests/lisp/unicode-cases.lisp` pass, MUST include: Turkish locale i/I/ı/İ pair behavior, German ß ↔ SS round-trip, Greek final sigma context (ς in word-final, σ elsewhere), ligatures (ﬃ → FFI), combining marks (composed vs decomposed equivalence), surrogate pair edge cases at the BMP boundary, and at least 5 cases from `SpecialCasing.txt` that Zig's stdlib doesn't handle (forces manual port of those rows). NOT bail-able to "ASCII + BMP" — the Turkish and ligature cases are required
+  - [ ] 4.6.5. Every Unicode character has its Unicode name for `char-name` and `name-char`, with spaces written as underscores, so `#\GREEK_SMALL_LETTER_LAMBDA` reads. Acceptance: `(char-name (code-char 955))` returns `"GREEK_SMALL_LETTER_LAMBDA"`, `name-char` of that name returns the character, and for every assigned code point `name-char` of its `char-name` returns it
+- [ ] 4.7. Pathnames and streams
   - [x] 4.7.1. `pathname` type with all six components (host/device/directory/name/type/version). Physical pathnames only at this phase — logical pathnames explicitly stubbed with a `feature-not-implemented` error and tracked as 4.7.9 below. NOT bail-able to "skip version" — the version component (`:newest`, `:wild`, integer) must round-trip through `make-pathname`/`pathname-version`
   - [x] 4.7.2. `make-pathname`, `merge-pathnames`, `namestring`, `parse-namestring`. `merge-pathnames` follows the "missing component" rules from CLHS 19.2.2.4 exactly. Acceptance: `vendor/ansi-test/pathnames/` pass rate ≥ 85% on the non-logical-pathname subset; specifically, all 18 `merge-pathnames*.lsp` test cases pass
   - [x] 4.7.3. Stream protocol: input, output, bidirectional, character vs binary
@@ -368,6 +372,7 @@ Fill out the type system so real CL programs can load.
   - [x] 4.7.7. String streams: `with-input-from-string`, `with-output-to-string`
   - [x] 4.7.8. `*standard-input*`, `*standard-output*`, `*error-output*`, `*query-io*`, `*terminal-io*`
   - [x] 4.7.9. Logical pathnames. `logical-pathname-translations`, `translate-logical-pathname`, `load-logical-pathname-translations`. Acceptance: `vendor/ansi-test/pathnames/logical*.lsp` pass rate ≥ 80%. MUST land in Phase 4 — Phase 4 is incomplete until 4.7.9 is checked. NOT bail-able to "rarely used, defer to Phase 10"
+  - [ ] 4.7.10. `load` and `compile-file` read a source file in the `:external-format` they are given, as `open` does, instead of ignoring it. Acceptance: a Latin-1 source file holding a string with `é` loads and compiles with `:external-format :latin-1`, and the string has the character `é`
 - [x] 4.8. Packages
   - [x] 4.8.1. `package` type
   - [x] 4.8.2. Standard packages: `COMMON-LISP` (`CL`), `COMMON-LISP-USER` (`CL-USER`), `KEYWORD`
@@ -442,7 +447,7 @@ Replace the arena with a real GC. Until this phase, long-running programs leak.
 - [x] 5.3. Stack discipline
   - [x] 5.3.1. Lisp call stack as an explicit growable array of `Value`
   - [x] 5.3.2. Helper: "shadow stack" pattern for any Zig function holding live `Value`s during a possible GC
-  - [x] 5.3.3. No Zig function holds a raw `*Cons` (or any heap pointer) across a possible-GC point. Enforced mechanically: every allocation function increments a generation counter; in `Debug` builds, every dereference of a held heap pointer checks the counter and aborts if it changed across an allocation. CI runs the full test suite under `Debug` so violations break the build. NOT bail-able to "I read the code carefully" — the runtime check is the gate
+  - [x] 5.3.3. No Zig function holds a raw `*Cons` (or any heap pointer) across a possible-GC point. Enforced mechanically: every allocation function increments a generation counter; in `Debug` builds, every dereference of a held heap pointer checks the counter and aborts if it changed across an allocation. CI runs the full test suite under `Debug` so violations break the build. NOT bail-able to "I read the code carefully" — the runtime check is required
 - [x] 5.4. Write barrier scaffolding
   - [x] 5.4.1. Centralize all heap mutation through `setCar`, `setCdr`, `setSlot`
   - [x] 5.4.2. Barrier is a no-op now; in place for generational upgrade
@@ -456,19 +461,20 @@ Replace the arena with a real GC. Until this phase, long-running programs leak.
     - [x] 5.5.3a-iv. Update all roots after copy (symbol table, env frames, REPL state) to point at new locations. Test: a global variable bound to a nursery cons points to the tenured copy after GC
     - [x] 5.5.3b. Trigger heuristic: minor GC auto-fires when nursery exceeds 1MB. `(loop for i below 200000 do (cons nil nil))` shows nursery peak ≤ 1.05MB (trigger fires within 5% of threshold)
     - [x] 5.5.3c. Long-running stress: `(loop repeat 100000000 do (cons nil nil))` retaining every 1000th cell completes without OOM; tenured grows linearly with retained count
-    - [x] 5.5.3d. Pause-time gate: minor GC pause ≤ 5% of total mutator time over a 60-second run on the CI Linux runner (specs in `docs/perf-baseline.md`)
+    - [x] 5.5.3d. Pause time: minor GC pause ≤ 5% of total mutator time over a 60-second run on the CI Linux runner (specs in `docs/perf-baseline.md`)
   - [x] 5.5.4. Card table populated by the write barrier. Split into 4 milestones:
     - [x] 5.5.4a. Write-barrier wired through 5.4.1's centralized mutation points: every `setCar`/`setCdr`/`setSlot` that creates an old→young pointer marks the corresponding card. NOT bail-able to "barrier off in production"
     - [x] 5.5.4b. Card scan: minor GC scans dirty cards in tenured BEFORE scanning roots. `tests/lisp/card-scan.lisp` manually creates an old→young pointer, forces minor GC, verifies the young object survives (would be lost without card scan)
     - [x] 5.5.4c. Fuzz verification: 100k random mutations seeded such that ≥10% create cross-generation pointers (fuzz harness asserts this via counter — if not, fuzzer bug). Full-scan of tenured then asserts every cross-gen pointer's card is marked
-    - [x] 5.5.4d. Performance gate: cl-bench `boyer` regression ≤ 5% vs. non-generational baseline (numbers committed to `docs/perf-baseline.md`)
+    - [x] 5.5.4d. Performance: cl-bench `boyer` regression ≤ 5% vs. non-generational baseline (numbers committed to `docs/perf-baseline.md`)
   - [x] 5.5.5. Major GC fallback (mark-sweep over tenured) — triggered when tenured exceeds 4× post-major size; verified by forcing repeated minor GCs and observing eventual major
-- [x] 5.6. Introspection and tuning
+- [ ] 5.6. Introspection and tuning
   - [x] 5.6.1. `room` built-in
   - [x] 5.6.2. `(gc)` to force a collection
   - [x] 5.6.3. `*gc-verbose*`, `*gc-trigger*`
   - [x] 5.6.4. Stats: bytes allocated, GC time, pause histogram
   - [x] 5.6.5. `ext:weak-pointer` per CMUCL convention. `(make-weak-pointer obj)` returns a weak-pointer; `(weak-pointer-value wp)` returns `(values obj t)` if `obj` is still live, `(values nil nil)` if collected. Acceptance: `tests/lisp/weak-pointer.lisp` — create weak-pointer to a fresh cons, drop strong references, force GC, `weak-pointer-value` returns `(nil nil)`; with strong reference retained, value persists across 10 forced GC cycles
+  - [ ] 5.6.6. A heap size limit set with a `--heap-size` command-line option, with a default below the machine's memory. When a collection cannot get the heap under the limit, zisp signals `storage-condition` instead of asking the operating system for more. Acceptance: `zisp --heap-size 64MB` running a loop that keeps every cons it makes signals `storage-condition`, a handler catches it, and the process's peak memory stays under 128MB
 - [x] 5.7. Finalization
   - [x] 5.7.1. Finalizer registration on heap objects
   - [x] 5.7.2. Finalizers run after GC completes, in a state where allocation is permitted (i.e. on the mutator thread, not inside the collector). Re-entrancy: a finalizer that allocates and triggers another GC must not re-enter the finalizer queue for entries currently being processed; pending finalizers from the inner GC are added to the back of the queue and run after the current pass completes. Acceptance: `tests/lisp/finalizer-recursion.lisp` runs 1000 cycles of allocate-with-finalizer-that-allocates without crash, deadlock, or skipped finalizers; finalizer count exactly matches expected
@@ -508,7 +514,7 @@ Common Lisp's condition system is more powerful than exceptions in most language
   - [x] 6.4.4c. Standard restart `muffle-warning` — `warn` establishes; suppresses the warning print
   - [x] 6.4.4d. Standard restarts `store-value`, `use-value` — establishment by `signal`/`error`; differ in whether the value is stored back at the source or just used
   - [x] 6.4.5. `with-condition-restarts` associates a restart set with a specific condition object so `compute-restarts` can filter by condition. Acceptance: 5 cases in `tests/lisp/with-condition-restarts.lisp` — establish 3 restarts under `with-condition-restarts` for condition A, signal A and B; `compute-restarts` for A returns the associated subset; for B returns only the unassociated restarts; restarts established outside `with-condition-restarts` are visible to all conditions
-- [x] 6.5. Debugger
+- [ ] 6.5. Debugger
   - [x] 6.5.1. `*debugger-hook*`
   - [x] 6.5.2. Default debugger. Split into 6 milestones:
     - [x] 6.5.2a. Debugger entry banner: prints condition report (via `format`; `print-object` once 7.5.1 lands), lists numbered restarts with their reports, prompts `Debug>`. `tests/lisp/debugger-banner.lisp` asserts exact output for 3 conditions
@@ -517,8 +523,12 @@ Common Lisp's condition system is more powerful than exceptions in most language
     - [x] 6.5.2d. Nested debugger entry: form evaluation that triggers another error opens an inner debugger; `abort` returns to outer. 1 scripted session
     - [x] 6.5.2e. `:r NAME` selects restart by name match; `invoke-restart-interactively` prompts for arguments. 2 scripted sessions
     - [x] 6.5.2f. Edge cases: condition with no restarts allows only form evaluation; `abort` at top-level returns to REPL or exits per CLI flags. 2 scripted sessions
-  - [x] 6.5.3. Backtrace produces every active Lisp frame (function name + source position, plus argument values). For frames inside macroexpanded code, the source position reported is the user's call-site (the invariant established in 3.1.6). Native code frames are added in Phase 9; the backtrace protocol is wired now and Phase 9 fills in additional information without changing the contract. Acceptance: (a) `tests/lisp/backtrace-corpus.lisp` has 10 cases — each provokes an error N levels deep into a recursion (N from 1 to 10), captures `(*debugger-hook*)` invocation, asserts the backtrace lists exactly N frames with correct names and source positions. (b) `tests/lisp/backtrace-macroexpand.lisp` has 5 cases where the error originates inside a macro expansion (using macros from 3.1.6's corpus); the backtrace reports the user's call-site position, not the macro body's. NOT bail-able to "current frame only" or to "ignore macroexpansion" — both gates apply
+  - [x] 6.5.3. Backtrace produces every active Lisp frame (function name + source position, plus argument values). For frames inside macroexpanded code, the source position reported is the user's call-site (the invariant established in 3.1.6). Native code frames are added in Phase 9; the backtrace protocol is wired now and Phase 9 fills in additional information without changing the contract. Acceptance: (a) `tests/lisp/backtrace-corpus.lisp` has 10 cases — each provokes an error N levels deep into a recursion (N from 1 to 10), captures `(*debugger-hook*)` invocation, asserts the backtrace lists exactly N frames with correct names and source positions. (b) `tests/lisp/backtrace-macroexpand.lisp` has 5 cases where the error originates inside a macro expansion (using macros from 3.1.6's corpus); the backtrace reports the user's call-site position, not the macro body's. NOT bail-able to "current frame only" or to "ignore macroexpansion" — both checks are required
   - [x] 6.5.4. `(break "msg" args)` enters the debugger with a continuable `simple-condition` of type `break`; the `continue` restart returns from the call. Acceptance: `(let ((x 0)) (break "test") x)` enters debugger, on `continue` returns `0`; `break` from inside a `handler-bind` for `condition` does NOT invoke the handler (break conditions explicitly bypass condition handlers per CLHS 25.1.7)
+  - [ ] 6.5.5. `(backtrace)` called at the REPL's `Debug>` prompt lists every frame active when the error was signaled, including functions defined at the REPL and in a loaded file. Acceptance: after `(defun inner (x) (car x))`, `(defun outer () (inner 5))` and `(outer)` at the REPL, `(backtrace)` at `Debug>` lists INNER with argument 5 and OUTER, and the same holds when the definitions and call come from `load`
+  - [ ] 6.5.6. The debugger takes commands at `Debug>`: `:help` lists the commands, `:backtrace` prints the frames one per line with their source positions, `:frame N` selects a frame and `:locals` prints its variables, `:source` prints the selected frame's source form, and `:abort` and `:continue` invoke those restarts. Acceptance: a scripted session runs each command after an error two calls deep and matches the expected output, and `:abort` returns to the `*` prompt
+  - [ ] 6.5.7. `step` evaluates its form one call at a time: before each call it prints the form and waits at a `Step>` prompt for `:step` (go into the call), `:next` (run the call and stop after it), `:out` (finish the current function), and `:continue` (run to the end). Acceptance: a scripted session steps through `(+ (sq 2) 1)` with each command and matches the expected output, and `step` returns 5
+  - [ ] 6.5.8. `inspect` is interactive: it prints the object's parts numbered, a number selects a part and inspects it, `:up` goes back to the previous object, and `:quit` returns. Acceptance: a scripted session inspects a list, a structure, a CLOS instance and a hash table, selects a part of each and goes back, and matches the expected output
 - [x] 6.6. Unwinding
   - [x] 6.6.1. `unwind-protect` runs cleanup on every non-local exit. Split into 5 milestones (each adds cases to `tests/lisp/unwind-protect-corpus.lisp`):
     - [x] 6.6.1a. Normal exit + signaled error — cleanup runs in both. 4 cases
@@ -587,9 +597,17 @@ The Common Lisp Object System. Large, but mostly implementable in Lisp once the 
   - [x] 7.4.5. `slot-definition` introspection per AMOP. MUST expose: `slot-definition-name`, `slot-definition-type`, `slot-definition-allocation`, `slot-definition-initargs`, `slot-definition-initform`, `slot-definition-initfunction`, `slot-definition-readers`, `slot-definition-writers`. `class-slots` returns effective slot definitions; `class-direct-slots` returns direct (per-class) ones. Acceptance: 6 cases in `tests/lisp/slot-introspection.lisp` defining classes that exercise each accessor with non-default values; introspection results match the source declaration
   - [x] 7.4.6. `validate-superclass` controls valid metaclass combinations. Default: `standard-class` permits only `standard-class`/`standard-object` superclasses. Acceptance: 3 cases in `tests/lisp/validate-superclass.lisp`: (a) defining a class with a metaclass-incompatible superclass signals `error` at `defclass` time, (b) a user metaclass with an explicit `validate-superclass` method allows the combination, (c) the error message names which superclass failed validation
   - [x] 7.4.7. Phase 6's hand-rolled condition class system is **deleted** here; conditions are real CLOS instances. Acceptance: `grep -r "minimal-condition-class" src/` returns nothing; all `conditions/` ansi-test still passes
-- [x] 7.5. `print-object`, `describe-object`
+- [ ] 7.5. `print-object`, `describe-object`
   - [x] 7.5.1. `print-object` as the universal printer hook. The Phase 1 printer is rewritten to dispatch through `print-object` for ALL recursive printing — top-level, nested in lists, nested in vectors, nested as slot values of other instances, inside `format` `~A`/`~S` directives. Acceptance: defining `(defmethod print-object ((x my-class) stream) (format stream "<MY ~A>" (slot-value x 'name)))` causes that method to fire in all 5 contexts; `tests/lisp/print-object-dispatch.lisp` asserts the literal output for each. NOT bail-able to "top-level dispatch only" — the recursive contexts are the test
   - [x] 7.5.2. `describe`, `describe-object`
+  - [ ] 7.5.3. `describe` of a structure instance lists each slot with its value, as it does for a CLOS instance. Acceptance: `(describe (make-s :a 1))` after `(defstruct s a)` prints a line with `A` and `1`
+- [ ] 7.6. Loading libraries with ASDF and Quicklisp
+  - [ ] 7.6.1. A function returns the value of an environment variable, or NIL when it is unset. Acceptance: a test run with a variable set reads its value, and reads NIL for an unset one
+  - [ ] 7.6.2. A function runs another program with arguments, waits for it, and returns its exit code, with its output available as a string or a stream. Acceptance: running `/bin/echo` with the argument `hi` returns exit code 0 and the output `hi` followed by a newline, and a program that exits with 3 returns 3
+  - [ ] 7.6.3. UIOP has zisp support for the functions it implements per implementation (environment variables, running programs, command-line arguments, quitting, directory listing). Acceptance: the UIOP tests in ASDF's repository pass under zisp
+  - [ ] 7.6.4. `(require "asdf")` loads ASDF, and `asdf:load-system` loads a system defined with `defsystem`. Acceptance: a test system of three files, one depending on the other two, loads in dependency order and its function returns the value shown
+  - [ ] 7.6.5. Quicklisp installs from `quicklisp.lisp` and `(ql:quickload "alexandria")` loads alexandria. Acceptance: in a fresh zisp, the install and the quickload finish without an error and `(alexandria:flatten '((1 2) (3)))` returns `(1 2 3)`
+  - [ ] 7.6.6. alexandria's own test suite passes under zisp. Acceptance: every test in alexandria's suite passes, run from a copy of alexandria in `vendor/`
 
 Exit criteria: can load a non-trivial CLOS-using library from Quicklisp (e.g. `alexandria`).
 
@@ -664,9 +682,9 @@ Move beyond tree-walking. This is where Zig's strengths really show.
     - [x] 9.1.3e. Interpreter benchmark vs. Phase 2 tree-walker: ≥ 3× faster on `(loop for i from 0 to 1000000 sum i)`
   - [x] 9.1.4. Constant pool PER COMPILED FUNCTION (not shared across functions or across files — enables function-level unloading). Constants deduplicated WITHIN a function (`'(1 2 3)` appearing twice in one function references one pool entry); NOT deduplicated across functions. Acceptance: `(disassemble #'fn)` output includes a `Constants:` section listing pool entries; `tests/lisp/const-pool.lisp` defines two functions both using `'(1 2 3)`, verifies via the `disassemble` output that each function carries its own pool entry (not a shared reference) — comparing object identity of the listed constants
   - [x] 9.1.5. Closure representation in bytecode. Closed-over bindings are MUTABLE (`(setq x ...)` inside a closure modifies the captured cell, visible to other closures over the same binding). Captured bindings outlive their lexical scope (heap-allocated when captured). Acceptance: `(let ((x 0)) (defun get-x () x) (defun inc-x () (incf x)))` then `(inc-x) (inc-x) (get-x)` returns `2`; same test re-run after `compile-file` still returns `2`; nested closures sharing a binding all see updates
-  - [x] 9.1.6. Inline caches for global function lookup with three states: monomorphic (single target), polymorphic (up to 4 targets), megamorphic (fall back to global hash table). Cache invalidated on `(setf (symbol-function ...))` and on `fmakunbound`. Acceptance: (a) monomorphic counter — 1M-call hot loop with one target shows ≥99% mono-hit rate; (b) polymorphic counter — `tests/lisp/inline-cache.lisp` exercises a 3-target call site, the polymorphic-dispatch counter increments exactly N times for an N-iteration loop (proves each call took the polymorphic path, not megamorphic fallback); (c) megamorphic transition — a 5-target call site causes the cache to transition into megamorphic state on the 5th distinct target (verified by state-transition counter); (d) `(redefine-fn-then-call)` invalidates correctly. NOT bail-able to "monomorphic only" — the polymorphic AND megamorphic counters are explicit gates
+  - [x] 9.1.6. Inline caches for global function lookup with three states: monomorphic (single target), polymorphic (up to 4 targets), megamorphic (fall back to global hash table). Cache invalidated on `(setf (symbol-function ...))` and on `fmakunbound`. Acceptance: (a) monomorphic counter — 1M-call hot loop with one target shows ≥99% mono-hit rate; (b) polymorphic counter — `tests/lisp/inline-cache.lisp` exercises a 3-target call site, the polymorphic-dispatch counter increments exactly N times for an N-iteration loop (proves each call took the polymorphic path, not megamorphic fallback); (c) megamorphic transition — a 5-target call site causes the cache to transition into megamorphic state on the 5th distinct target (verified by state-transition counter); (d) `(redefine-fn-then-call)` invalidates correctly. NOT bail-able to "monomorphic only" — the polymorphic AND megamorphic counters are required
   - [x] 9.1.7. Dispatch loop. First implement plain `switch`. Then: benchmark switch vs. inline-threaded vs. tail-call-threaded on `cl-bench` interpreter loops. Acceptance: chosen technique documented in `docs/bytecode.md` with measured numbers
-- [x] 9.2. Native codegen
+- [ ] 9.2. Native codegen
   - [x] 9.2.1. Backend decision: `docs/codegen-backend.md` written BEFORE any code. Doc compares LLVM-via-`zig cc` / Cranelift / hand-rolled on five axes (implementation effort, output quality on cl-bench arithmetic, dependency cost, debug-info support, build-time impact). Recommendation made with explicit tradeoffs. User signs off (checkbox in the doc). NOT bail-able: "let the user decide" without first producing the comparison is the historic stall here
   - [x] 9.2.2. IR design — SSA over Lisp values, documented in `docs/codegen-ir.md`. Doc MUST cover: every IR op listed with operand/result types; value representation (boxed vs unboxed, when types are tracked); control-flow representation (basic blocks, phi nodes); the IR-to-bytecode lowering pass with one section per IR op showing target bytecode; one example function compiled end-to-end from Lisp source through IR through bytecode through native code. NOT bail-able to "high-level overview"
   - [x] 9.2.3. Type inference. Acceptance: 6 cases in `tests/lisp/type-inference.lisp` showing unboxed code in `disassemble` for: (a) `(the fixnum (+ x 1))`, (b) `(declare (type single-float x))` then float math, (c) `(let ((y (+ x 1))) ...)` inferring `y`'s type from `x`, (d) `if`-typing — a variable's type narrows in the then/else branches based on a `typep` test, (e) inference through one function call (callee return type informs caller), (f) negative test — a value with no type info uses boxed dispatch (regression guard so I can't accidentally claim "always unboxed")
@@ -677,23 +695,35 @@ Move beyond tree-walking. This is where Zig's strengths really show.
     - [x] 9.2.6b. Mutual recursion TCO. `even-p`/`odd-p` on `(expt 10 7)` (10M-deep alternating call chain) completes without stack overflow
     - [x] 9.2.6c. TCO through control forms — each of `if`/`progn`/`let`/`cond`/`when`/`unless`/`block` (when the call is in tail position) has a self-recursive test running 60 seconds with no stack growth
     - [x] 9.2.6d. Frame-counting instrumentation: `*tco-frame-counter*` counts active Zig frames during execution; `tests/lisp/tco-frame-count.lisp` runs a tail-recursive 1M-iteration call, asserts counter remains constant (proves no stack growth, not just "didn't crash")
-- [x] 9.3. `compile`, `compile-file`, FASLs
+  - [ ] 9.2.7. The IR from `docs/codegen-ir.md` is built: the compiler lowers its tree to SSA basic blocks with phi nodes, and lowers the IR to bytecode. Acceptance: the ansi-test pass count in compiled mode is unchanged with the IR in the pipeline
+  - [ ] 9.2.8. Executable memory: zisp maps memory, writes instructions into it, makes it executable, and calls it (`MAP_JIT` and `pthread_jit_write_protect_np` on macOS aarch64, `mmap` and `mprotect` on Linux). Acceptance: a test generates a function that returns a fixnum and calls it on macOS aarch64 and Linux x86_64
+  - [ ] 9.2.9. Instruction encoders for aarch64 and x86_64, covering the instructions the IR lowers to. Acceptance: for every encoded instruction in `tests/codegen/`, the bytes match what `zig cc` assembles for the same instruction
+  - [ ] 9.2.10. Native code from the IR for fixnum arithmetic and comparison, branches, local variables, calls to global functions, and returns, with bytecode kept for any function containing a form the backend does not handle. Acceptance: `tests/run-codegen-tak.sh` runs native TAK within 2× of the tagged C version on both architectures
+  - [ ] 9.2.11. The collector finds every heap value held in a native frame or register, and collects while native code runs. Acceptance: the full test suite passes in a torture build with native code enabled
+  - [ ] 9.2.12. Non-local exits (`throw`, `return-from`, `go`, signaled conditions, `unwind-protect` cleanups) pass through native frames, and backtraces list native frames with their function names. Acceptance: the 6.5.3 backtrace corpus passes with every function compiled to native code
+  - [ ] 9.2.13. Native code is saved in FASLs and images and runs after loading. Acceptance: a FASL and an image holding native TAK load and run it
+  - [ ] 9.2.14. `compile` and `compile-file` produce native code by default. Acceptance: the ansi-test pass count in compiled mode is unchanged, and `disassemble` shows machine instructions for a compiled function
+- [ ] 9.3. `compile`, `compile-file`, FASLs
   - [x] 9.3.1. `(compile name function-form)` produces a compiled function — `(compiled-function-p result)` returns `t` (distinguishable from interpreted). Compiled function executes ≥2× faster than interpreted on a 1M-iteration tight loop (bytecode VM minimum; native if 9.2 done). NOT bail-able to "calls `eval` and returns the result"
   - [x] 9.3.2. `compile-file` for batch compilation to FASL
   - [x] 9.3.3. FASL format documented in `docs/fasl-format.md` BEFORE implementation: magic bytes, version word, host endianness handling (FASL files declare endianness; loader byte-swaps if mismatched), mmap-friendly layout (no fixups required for code/data alignment), forward-compatibility plan. Acceptance: a FASL produced on `x86_64-linux` loads correctly on `aarch64-darwin` and vice versa (CI runs cross-arch FASL test). Loading a future-version FASL on an older zisp signals `fasl-version-error` cleanly. Windows targets out of scope
   - [x] 9.3.4. `load` handles both source and FASL
   - [x] 9.3.5. Recompilation on source-newer-than-FASL
+  - [ ] 9.3.6. `compile` and `compile-file` signal a `style-warning` for a call to a function that is not defined by the end of the compilation unit and a `warning` for a reference to a variable that is neither bound nor special, and return warnings-p and failure-p the way the standard requires. Acceptance: compiling a file holding `(defun f (x) (undefined-function-here x y))` reports both, returns T for warnings-p and failure-p, and gives the same counts and return values as SBCL
 - [x] 9.4. Optimization declarations
   - [x] 9.4.1. `(declare (optimize (speed N) (safety N) (debug N) (space N)))` with specific behaviors per level documented in `docs/optimize-levels.md`. At minimum: `(safety 0)` elides argument-count and type checks; `(safety 3)` runs all type assertions; `(speed 3)` enables aggressive inlining; `(debug 3)` preserves source positions and local-variable names through compilation. Acceptance: 12 cases in `tests/lisp/optimize-levels.lisp` spanning all four quality dimensions (≥3 cases per dimension), each asserting generated code differs measurably — `(safety 0)` strictly smaller than `(safety 3)` (byte-count via `disassemble`); `(speed 3)` ≥2× faster than `(speed 0)` on the bench loop (timing); `(debug 3)` preserves names visible in `disassemble`; `(space 3)` smaller code than `(space 0)`. NOT bail-able to "parsed and ignored" or to "speed-only optimization"
   - [x] 9.4.2. `(declare (type ...))` actually informs codegen (verified via `disassemble`: a function with `(declare (type fixnum x))` and `(+ x 1)` generates an unboxed integer add, not a generic dispatch)
   - [x] 9.4.3. `(declare (inline foo))`, `(declare (notinline foo))` — inline declaration causes the named function to inline at every call site in the declaration's scope (verified via `disassemble`)
   - [x] 9.4.4. `disassemble` output: one line per bytecode op (or native instruction post-9.2) with offset, opcode, operands, and source line where derivable from `(debug N)`. Acceptance: `(disassemble #'my-fn)` for a 10-line function produces output diffed against a golden file in `tests/disassemble-golden/`
-- [x] 9.5. Image dump and load. Split into 5 milestones:
+- [ ] 9.5. Image dump and load. Split into 6 milestones:
   - [x] 9.5.1. Format design: `docs/image-format.md` written BEFORE implementation. Covers magic, version, endianness, mmap layout, code-pointer fixup table, forward-compat plan
   - [x] 9.5.2. Heap walker reuses the GC marker to enumerate every reachable object. `tests/lisp/image-walk.lisp` allocates a known graph of 100 objects, walker visits exactly those (no over-count, no skips)
   - [x] 9.5.3. Per-type serializers — one for each heap object type (cons, symbol, string, vector, hash-table, function, package, etc.). Round-trip test per type: serialize then deserialize, asserted `equal`. 8+ types covered
   - [x] 9.5.4. Pointer fixup on load: image stores object IDs; loader allocates fresh objects, builds an ID→pointer table, fixes up all references in a second pass. `tests/lisp/image-roundtrip.lisp` saves a graph with shared substructure and cycles, loads, asserts `eq` identity preserved where original had `eq` identity
-  - [x] 9.5.5. Cold-start gate: `(save-image "demo.zimg")` followed by `zisp --image demo.zimg --eval '(my-fn)'` runs in ≤ 50ms cold-start on CI Linux runner. Image is byte-reproducible from the same source. NOT bail-able to "source-only loading" — the cold-start number is the gate
+  - [x] 9.5.5. Cold start: `(save-image "demo.zimg")` followed by `zisp --image demo.zimg --eval '(my-fn)'` runs in ≤ 50ms cold-start on CI Linux runner. Image is byte-reproducible from the same source. NOT bail-able to "source-only loading" — the cold-start number is required
+  - [ ] 9.5.6. `ext:save-image` takes `:executable t` and `:toplevel`, and then writes one file that holds the zisp runtime and the image and runs the `:toplevel` function when started, with its exit code. Acceptance: a test saves an executable whose `:toplevel` prints its command-line arguments and exits with code 3, runs it with no `zisp` on the `PATH`, and gets the arguments and exit code 3
+- [ ] 9.6. The Gabriel arithmetic and list benchmarks (`boyer`, `browse`, `ctak`, `dderiv`, `deriv`, `destructive`, `div2-test-1`, `div2-test-2`, `fft`, the three `frpoly` benchmarks, `puzzle`, `tak`, `takl`, `stak`, `traverse`, `triangle`) run within 10× of SBCL in compiled mode. Acceptance: the `tests/compare-bench.sh` table from the CI runner shows a zisp/SBCL ratio of 10 or less for each
+- [ ] 9.7. Every unsafe cast in the collector (`@ptrCast`, `@alignCast`, `@ptrFromInt`, `@intFromPtr` in `src/runtime/gc.zig` and `src/runtime/heap.zig`) is replaced with a checked form where one exists, and each that remains runs in a test of a Debug build with safety checks on. Acceptance: for every cast left in those files, a test executes its line in a Debug build
 
 Exit criteria: `cl-bench` numbers within an order of magnitude of SBCL on arithmetic and list benchmarks; cold start under 50ms for a saved image.
 
@@ -803,11 +833,12 @@ Phase 13: Fix Bugs Found While Writing the Manual
 
 Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a test under `tests/` runs the input shown and passes on the behavior given.
 
-- [x] 13.1. Crashes and hangs
+- [ ] 13.1. Crashes and hangs
   - [x] 13.1.1. A `handler-bind` handler running `(return-from nil 1)` with no enclosing block segfaults: `(handler-bind ((error (lambda (c) (return-from nil 1)))) (block nil (error "x")))`. Acceptance: it signals `control-error`, as the same `return-from` in a plain lambda does
   - [x] 13.1.2. An FFI call with a wrong-type argument segfaults: `(strlen 1)` on a `:pointer` parameter and `(atoi 1)` on a `:string` parameter. Acceptance: each signals `type-error`
   - [x] 13.1.3. `(loop for i from 1 to 10 by 0 collect i)` and `... by -1 ...` run forever. Acceptance: a `by` step that is not a positive number signals `type-error`
-- [x] 13.2. The command line and the REPL
+  - [ ] 13.1.4. `printf 'q\n' | zisp -q` never ends: the debugger aborts at end of input, the REPL reads `q` again instead of moving past it, and later rounds print the variable's name from freed memory. Acceptance: a test pipes that input to the REPL and gets exactly one debugger banner in the output and an exit
+- [ ] 13.2. The command line and the REPL
   - [x] 13.2.1. An uncaught error in a script or `--eval` prints only the condition type, as `zisp: error: ProgramError` for `(error "Stock file is empty.")`. Acceptance: the condition's report is printed
   - [x] 13.2.2. `--eval '(load "nothing.lisp")'` reports `ProgramError` where `--load nothing.lisp` reports `FileError`. Acceptance: both report a `file-error` naming the file
   - [x] 13.2.3. `printf '(quit 3)\n' | zisp; echo $?` prints 0, and 3 with `-q`. Acceptance: the REPL exits with the code `quit` was given, with or without `-q`
@@ -815,7 +846,9 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.2.5. A script starting with `#!/usr/bin/env zisp` fails with `ReaderError`. Acceptance: a first line starting with `#!` is skipped, and a script with it runs when made executable
   - [x] 13.2.6. `*standard-input*` is an empty string stream: `printf 'a\nb\n' | zisp script.lisp` reads nothing, `(read-line)` under `--batch` signals end of file, and `y-or-n-p` cannot read piped input. Acceptance: `*standard-input*` reads the process's stdin
   - [x] 13.2.7. `*error-output*` writes to stdout, and the six standard stream variables hold one console stream rather than synonym streams. Acceptance: `*error-output*` writes to stderr, and `(synonym-stream-symbol *standard-output*)` returns a symbol
-- [x] 13.3. Condition reports and slots
+  - [ ] 13.2.8. An uncaught error in a script prints only the report, such as `zisp: error: 5 is not of type LIST.` for a script whose `outer` calls `inner` with 5. Acceptance: it also prints the file and line of the form that was running and a backtrace that lists INNER and OUTER, to `*error-output*`, and the exit code stays 1
+  - [ ] 13.2.9. `ext:*command-line-arguments*` exists only when zisp runs a script file, so `zisp --batch -e '(print ext:*command-line-arguments*)' -- a b` fails to read the symbol. Acceptance: the symbol is always present, that command prints `("a" "b")`, and with no arguments after `--` it prints NIL
+- [ ] 13.3. Condition reports and slots
   - [x] 13.3.1. Arithmetic, file, end-of-file and parse errors have no report: `(princ-to-string c)` gives `"#<DIVISION-BY-ZERO>"`, `"#<FILE-ERROR>"`, `"#<PARSE-ERROR>"`. Several `program-error`s print as `#<PROGRAM-ERROR>`. Acceptance: each prints a message naming what failed
   - [x] 13.3.2. Index and bound errors (`(elt "abc" 5)`, `(subseq "abc" 1 10)`, `(find 3 '(1 2 3) :start 5)`) report "An argument is not of the type the function needs." without the value. An unknown `:external-format` such as `:ebcdic` reports the same. Acceptance: each report names the value and what was expected
   - [x] 13.3.3. `arithmetic-error-operation` and `arithmetic-error-operands` return NIL for `(/ 7 0)` and for a float overflow. Acceptance: they return the function and its arguments
@@ -823,6 +856,7 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.3.5. A caught `ext:fasl-version-error` returns NIL from `file-error-pathname`. Acceptance: it returns the fasl's pathname
   - [x] 13.3.6. `loop` syntax errors have the type `COMMON-LISP::%SIMPLE-PROGRAM-ERROR`, which `type-of` shows. Acceptance: `type-of` returns an exported condition type
   - [x] 13.3.7. `make-hash-table :weakness` signals a `program-error` with no message. Acceptance: the report names the unknown keyword
+  - [ ] 13.3.8. Reader errors report only `Error on the stream NIL.`, as for `ext:nosuch`. Acceptance: reading a symbol that is not external in its package reports the symbol and the package name, reading a name whose package does not exist reports that package name, and every other `reader-error` zisp signals reports what was wrong and the stream it came from
 - [x] 13.4. Numbers and format
   - [x] 13.4.1. `(format nil "~2F" 0.5)` returns `".0"` and `(format nil "~2F" 0.7)` returns `"1.0"`. Acceptance: they return `".5"` and `".7"`
   - [x] 13.4.2. `(log (expt 10 400))` signals `floating-point-overflow`. Acceptance: it returns about 921.03, as SBCL does
@@ -830,12 +864,13 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.4.4. `(/ 0.0 0.0)` signals `division-by-zero`. Acceptance: it signals `floating-point-invalid-operation`
   - [x] 13.4.5. `(make-random-state t)` seeds from the next draw of `*random-state*`, which starts from a fixed seed, so every run draws the same numbers. Acceptance: two processes calling `(random 1000000 (make-random-state t))` print different numbers
   - [x] 13.4.6. `alpha-char-p` returns NIL for U+01C6 and U+FB01, so `(string-capitalize "ǆemal")` returns `"ǆEmal"`. Acceptance: both are alphabetic, and capitalizing leaves the rest of the word lowercase
-- [x] 13.5. The printer
+- [ ] 13.5. The printer
   - [x] 13.5.1. Hash tables print as `#<heap-object ...>` through `prin1`, `print`, `~A` and the REPL. Acceptance: they print as `#<HASH-TABLE :TEST EQL :COUNT 0 ...>`
   - [x] 13.5.2. `(type-of (ext:make-weak-pointer "x"))` returns `ATOM`, and a weak pointer prints as `#<heap-object ...>`. Acceptance: `type-of` returns `EXT:WEAK-POINTER`, and the printed form names it
   - [x] 13.5.3. `*print-circle*` does not follow structure slots: a node whose `next` slot holds itself prints nested `#S(NODE ...)` down to `#<deep>`, and a structure shared through a slot gets no label. Acceptance: it prints `#1=#S(NODE :VALUE 1 :NEXT #1#)`
   - [x] 13.5.4. `*print-radix*` puts no marker on a ratio in base ten: `1/3` prints as `1/3`. Acceptance: it prints `#10r1/3`
   - [x] 13.5.5. When `*print-lines*` cuts output off, the last line keeps its trailing blank before ` ..`, as in `BETA  ..`. Acceptance: one space precedes ` ..`
+  - [ ] 13.5.6. An instance of a class with no slots prints with two spaces, as `#<PT  {F388BD9A8}>`. Acceptance: it prints with one space between the class name and the identity, as `#<PT {F388BD9A8}>`
 - [x] 13.6. Structures
   - [x] 13.6.1. A `:read-only` slot can be written with `setf` on its accessor. Acceptance: there is no `setf` function for it, and the `setf` signals an error
   - [x] 13.6.2. A slot `:type` is not checked: `(make-bin :qty "many")` is accepted for an `integer` slot. Acceptance: at the default safety it signals `type-error`
@@ -857,6 +892,11 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
 - [x] 13.9. WebAssembly
   - [x] 13.9.1. In the wasm build `(car 5)` reports "An argument is not of the type the function needs." where the native build reports "5 is not of type LIST." Acceptance: both builds report the same message
   - [x] 13.9.2. An unhandled error in the browser loader's `evaluate()` enters the debugger, which reads the rest of that text as debugger input, and `ok` stays true. Acceptance: `evaluate()` returns the error's report with `ok` false and the rest of the text unread
+- [ ] 13.10. Time, documentation, and the environment
+  - [ ] 13.10.1. `get-decoded-time` and `decode-universal-time` with no time zone return UTC with zone 0 instead of local time. Acceptance: with `TZ=America/Chicago` in December, `(get-decoded-time)` returns zone 6 and the hour the `date` command shows, and with `TZ=UTC` it returns zone 0
+  - [ ] 13.10.2. `(documentation 'f 'function)` returns NIL after `(defun f () "doc" 1)`. Acceptance: it returns `"doc"`, for `defun`, `defmacro` and `defgeneric`, interpreted and compiled, and after the file is loaded from a FASL
+  - [ ] 13.10.3. Built-in functions, macros and special variables have no docstrings: `(documentation 'car 'function)` returns NIL. Acceptance: every external symbol of `COMMON-LISP` that names a function, macro or special variable returns a docstring
+  - [ ] 13.10.4. `machine-instance`, `software-version`, `short-site-name` and `long-site-name` return NIL. Acceptance: `machine-instance` returns the host name `hostname` prints, `software-version` returns the kernel release `uname -r` prints, and the site names return a string
 
 Phase 14: Repository Badges
 
@@ -886,6 +926,8 @@ Phase 15: Publish on Homebrew
   - [x] 15.3.2. `brew install --HEAD zisp-lang/zisp/zisp` builds from `main`. Acceptance: the installed `zisp --version` runs
   - [x] 15.3.3. The README and https://zisp.org/docs/getting-started give the `brew tap` and `brew install` commands. Acceptance: following them on a machine without zisp installs a working `zisp`
 
+- [ ] 15.4. A man page, `zisp.1`, covers every command-line option `zisp --help` lists, the environment variables zisp reads, and the exit codes. The release archives include it and the formula installs it. Acceptance: a test fails when `zisp --help` lists an option the man page does not, and `man zisp` opens the page after `brew install zisp-lang/zisp/zisp`
+
 Phase 16: zisp.org
 
 - [x] 16.1. The home page shows the ansi-test results: tests passed interpreted and compiled, beside SBCL's and CLISP's, with the date of the run and a link to the CI run they came from. Acceptance: the numbers match `zig-out/ansi-results/*.txt` from that run
@@ -900,26 +942,203 @@ Phase 16: zisp.org
 - [x] 16.6. The install section says zisp is built from source and has no binary releases yet, and gives the Homebrew commands once the tap exists. Acceptance: the section matches how zisp can be installed on the day it is deployed
 - [x] 16.7. Every example on the home page is run by a test, so a change to zisp that alters an example's output fails. Acceptance: changing one shown output line makes the test fail
 
-Phase 17: Speed Against SBCL and CLISP
+Phase 17: Speed Against SBCL
 
-- [ ] 17.1. Benchmark runner
+- [x] 17.1. Benchmark runner
   - [x] 17.1.1. `tests/run-bench.sh <lisp>` runs a fixed list of `vendor/cl-bench` benchmarks under zisp (interpreted and compiled), SBCL, or CLISP: the Gabriel set (`boyer`, `browse`, `ctak`, `dderiv`, `deriv`, `destructive`, `div2`, `fft`, `frpoly`, `puzzle`, `tak`, `takl`, `stak`, `traverse`, `triangle`), plus `richards`, `crc40`, `bignum`, `ratios`, `hash`, `arrays`, `clos`, and `deflate`. Acceptance: each implementation runs every benchmark to completion, or the benchmark is listed in the script with the condition zisp signals
-  - [ ] 17.1.2. Each benchmark checks its result against a known value, so a run that skips the work fails. Acceptance: breaking one benchmark's result makes the runner exit non-zero
-  - [ ] 17.1.3. Each benchmark runs 5 times in one process after a warm-up run, and the runner records the median CPU time (`get-internal-run-time`) to `zig-out/bench-results/<lisp>.txt`, one `name seconds` line each. Acceptance: two runs on one machine agree within 10% on every benchmark
-  - [ ] 17.1.4. `tests/compare-bench.sh` prints a table of each benchmark's time in zisp, SBCL, and CLISP, the zisp/SBCL and zisp/CLISP ratios, and the geometric mean of each ratio. Acceptance: the table's ratios match the numbers in the three results files
-- [ ] 17.2. Speed gate
-  - [ ] 17.2.1. The first measured ratios are committed to `tests/bench-baseline.txt`. Acceptance: the file holds a zisp/SBCL and zisp/CLISP ratio for every benchmark in 17.1.1
-  - [ ] 17.2.2. `tests/check-bench.sh` fails when a benchmark's zisp/SBCL ratio is more than 15% above its baseline, and prints the benchmark, the baseline, and the new ratio. Gating on the ratio taken from one run on one runner, instead of on seconds, keeps the check independent of how fast the runner is. Acceptance: a commit that adds a delay to `funcall` fails the check, and the commit before it passes
-  - [ ] 17.2.3. When a benchmark's ratio is at least 10% below its baseline, the check prints its new baseline line so the improvement can be committed and the gate tightens. Acceptance: running the check after a speedup prints the lines to commit
+  - [x] 17.1.2. Each benchmark checks its result against a known value, so a run that skips the work fails. Acceptance: breaking one benchmark's result makes the runner exit non-zero
+  - [x] 17.1.3. Each benchmark runs 5 times in one process after a warm-up run, and the runner records the median CPU time (`get-internal-run-time`) to `zig-out/bench-results/<lisp>.txt`, one `name seconds` line each. Acceptance: two runs on one machine agree within 10% on every benchmark
+  - [x] 17.1.4. `tests/compare-bench.sh` prints a table of each benchmark's time in zisp, SBCL, and CLISP, the zisp/SBCL and zisp/CLISP ratios, and the geometric mean of each ratio. Acceptance: the table's ratios match the numbers in the three results files
+- [ ] 17.2. Benchmark regression check
+  - [ ] 17.2.1. The first ratios measured by the CI benchmark job (17.3.1) are committed to `tests/bench-baseline.txt`, because a ratio measured on one machine does not carry over to another. Acceptance: the file holds a zisp/SBCL and zisp/CLISP ratio for every benchmark in 17.1.1
+  - [ ] 17.2.2. `tests/check-bench.sh` fails when a benchmark's zisp/SBCL ratio is more than 15% above its baseline, and prints the benchmark, the baseline, and the new ratio. The check compares ratios rather than seconds, and the baseline comes from the same CI runner that runs the check. Acceptance: a commit that adds a delay to `funcall` fails the check, and the commit before it passes
+  - [ ] 17.2.3. When a benchmark's ratio is at least 10% below its baseline, the check prints its new baseline line so the improvement can be committed and the check's limit drops with it. Acceptance: running the check after a speedup prints the lines to commit
 - [ ] 17.3. Benchmarks in CI
-  - [ ] 17.3.1. `.github/workflows/ci.yml` builds zisp `-Doptimize=ReleaseFast`, runs the benchmarks under zisp, SBCL, and CLISP on the same runner, and runs the speed gate. Acceptance: the job passes on `main` and fails on the 17.2.2 delay commit
+  - [ ] 17.3.1. `.github/workflows/ci.yml` builds zisp `-Doptimize=ReleaseFast`, runs the benchmarks under zisp and SBCL on the same runner, and runs `tests/check-bench.sh`. Acceptance: the job passes on `main` and fails on the 17.2.2 delay commit
   - [ ] 17.3.2. The job uploads the three results files and the comparison table as artifacts. Acceptance: the artifacts of a run on `main` hold every benchmark
-- [ ] 17.4. Closing the gap with SBCL
-  - [ ] 17.4.1. `docs/perf-baseline.md` records the 17.2.1 table and, for each benchmark slower than 10× SBCL, the profile from `-Dprofile` and the three functions where zisp spends the most time. Acceptance: every benchmark above 10× has its profile
-  - [ ] 17.4.2. Every benchmark runs within 10× of SBCL in compiled mode. Acceptance: the CI comparison table shows no zisp/SBCL ratio above 10
-  - [ ] 17.4.3. The geometric mean of the zisp/SBCL ratios is half of what 17.2.1 measured. Acceptance: the CI comparison table shows it
-  - [ ] 17.4.4. Every benchmark runs faster in zisp than in CLISP. Acceptance: the CI comparison table shows no zisp/CLISP ratio above 1
+- [ ] 17.4. Faster than SBCL
+  - [ ] 17.4.1. `-Dprofile` builds a sampling profiler, replacing the placeholder option, that reports where time goes both in zisp's Zig functions and in the Lisp functions being run. Acceptance: profiling a program that spends most of its time in one known Lisp function lists that function first, along with the Zig functions it spends the most time in
+  - [ ] 17.4.2. `docs/perf-baseline.md` records the 17.2.1 table and, for each benchmark slower in zisp than in SBCL, the profile from `-Dprofile` and the three functions where zisp spends the most time. Acceptance: every benchmark slower than SBCL has its profile
+  - [ ] 17.4.3. Every benchmark runs faster in zisp than in SBCL in compiled mode. Acceptance: the CI comparison table shows no zisp/SBCL ratio above 1
 
+Phase 18: Threads
+
+- [ ] 18.1. Threads, locks, and condition variables with the bordeaux-threads API (`make-thread`, `join-thread`, `current-thread`, `make-lock`, `with-lock-held`, `make-condition-variable`, `condition-wait`, `condition-notify`). Acceptance: bordeaux-threads' test suite passes under zisp
+- [ ] 18.2. Each thread has its own dynamic bindings of special variables. Acceptance: two threads that bind the same special variable each read their own value, and the global value is unchanged
+- [ ] 18.3. Each thread allocates from its own nursery and allocator. Acceptance: with 8 threads allocating at once, each thread's allocation count matches the objects it made and no allocation takes a shared lock
+- [ ] 18.4. A collection stops every thread at a safe point first and restarts them after. Acceptance: the full test suite passes in a torture build while 8 threads allocate in the background
+- [ ] 18.5. Foreign threads can call into Lisp through the C interface. Acceptance: a C library that starts its own thread calls a Lisp callback, and the callback's result reaches the C side
+- [ ] 18.6. Hash tables can be read and written from several threads without a lock. Acceptance: 8 threads each insert 100000 distinct keys into one table, and the table then holds all 800000
+
+Phase 19: Streams, Sockets, and Weak Tables for Libraries
+
+- [ ] 19.1. Gray streams: the `fundamental-*-stream` classes and the generic functions (`stream-read-char`, `stream-write-char`, `stream-read-byte`, `stream-write-byte`, and the rest of the Gray protocol), so a program can define its own stream classes. Acceptance: trivial-gray-streams' tests pass, and flexi-streams loads with Quicklisp and its tests pass
+- [ ] 19.2. TCP sockets: connect, listen, accept, read, write, and close, as binary and character streams. Acceptance: usocket loads with Quicklisp and its test suite passes
+- [ ] 19.3. Weak hash tables: `make-hash-table` takes `:weakness` with `:key`, `:value`, `:key-and-value`, and `:key-or-value`. Acceptance: for each weakness, an entry whose weak part nothing else refers to is gone after `(gc)`, and an entry still referred to stays
+
+Phase 20: Editor Integration
+
+- [ ] 20.1. SLIME's Swank server runs in zisp, so Emacs with SLIME connects to it and evaluates, completes symbols, finds definitions, and opens the debugger on an error. Acceptance: SLIME's own test suite, run in batch Emacs against zisp, passes
+- [ ] 20.2. SLY's Slynk server runs in zisp, so Emacs with SLY connects to it. Acceptance: SLY's own test suite, run in batch Emacs against zisp, passes
+
+Phase 21: SBCL's Regression Tests
+
+- [ ] 21.1. `vendor/sbcl-tests` is a git submodule pinned to an SBCL release tag, and `tests/run-sbcl-tests.sh` loads each `*.pure.lisp` and `*.impure.lisp` file under zisp with a `TEST-UTIL` package providing `with-test`, `assert-error`, `checked-compile` and the other helpers the files use, and writes one line per `with-test` form with its name and pass, fail, or skip. Acceptance: the script runs every file under a per-file time limit and writes a results file in the same format as `zig-out/ansi-results/`
+- [ ] 21.2. Every `with-test` form is listed as a behavior test or an internals test in `tests/sbcl-tests-selection.txt`, written by a script. A test is an internals test, and is skipped, when its body names a symbol from one of SBCL's internal packages (`SB-KERNEL`, `SB-C`, `SB-VM`, `SB-IMPL`, `SB-INT`, `SB-PCL`, `SB-DI`, `SB-FASL`, `SB-LOCKLESS`, `SB-ALIEN-INTERNALS` and the other packages the SBCL manual does not document). A test that uses only standard Common Lisp or SBCL's documented extensions is a behavior test, and its extension calls map to zisp's equivalents. Acceptance: rerunning the script on the same SBCL tag writes the same file
+- [ ] 21.3. Every behavior test passes in zisp interpreted and compiled, or is listed in `docs/sbcl-tests.md` with the CLHS section that permits zisp's result. Acceptance: `tests/run-sbcl-tests.sh` reports no failure outside that list
+- [ ] 21.4. CI runs the behavior tests on every commit, and a test that passed before and fails now fails the job. Acceptance: a commit that breaks one passing test fails CI
+
+Phase 22: Gaps Found Against the SBCL Manual
+
+Each item was found by running the same input in zisp and SBCL 2.6.11 while reading the matching chapter of the SBCL manual. An item is done when a test under `tests/` runs the input shown and passes on the behavior given.
+
+- [ ] 22.1. Bugs
+  - [ ] 22.1.1. `(compile 'm (lambda (form env) ...))` on a macro name installs an ordinary function, so `(m 4)` then fails with "M takes 2 arguments". Acceptance: the macro function is replaced, `(m 4)` expands with the new definition, and `(compile 'm)` with no definition leaves `(compiled-function-p (macro-function 'm))` true
+  - [ ] 22.1.2. `compile` rejects `(setf name)` function names. Acceptance: `(compile '(setf my-place) '(lambda (v x) (list :set x v)))` returns `(setf my-place)`, and `(setf (my-place 1) 2)` returns `(:set 1 2)`
+  - [ ] 22.1.3. `compile` returns NIL for warnings-p and failure-p when a `warning` is signaled while compiling, as from a `macrolet` that calls `warn`. Acceptance: it returns T T, as `compile-file` does for the same code
+  - [ ] 22.1.4. `compile-file :print t` prints nothing for each top-level form. Acceptance: it prints one line per top-level form naming the form
+  - [ ] 22.1.5. The REPL prints only the first value of a form: `(values 1 2)` prints `1`. Acceptance: it prints `1` and `2` on separate lines, and `(values)` prints nothing
+  - [ ] 22.1.6. A name conflict from `use-package` or `export` signals a plain `package-error` with no restarts and a report naming only the function. Acceptance: it signals a correctable error whose report names the conflicting symbols, with restarts that keep the old symbol or take the new one, and picking either finishes the `use-package`
+  - [ ] 22.1.7. `ensure-generic-function` drops `:declare`. Acceptance: `(generic-function-declarations (ensure-generic-function 'egf :lambda-list '(x) :declare '((optimize speed))))` returns `((optimize speed))`
+  - [ ] 22.1.8. `(handler-case (progn (defun car (x) x) 1) (error (e) 2))` ends the process with `zisp: error: NotCallable`. Acceptance: it returns a value or signals a Lisp condition, and the process keeps running
+  - [ ] 22.1.9. Tracing a macro makes calls to it fail with "APPLY was given 2 arguments". Acceptance: after `(defmacro mm (x) x)` and `(trace mm)`, `(mm 3)` returns 3 and prints the trace lines
+  - [ ] 22.1.10. Redefining a traced function drops the tracing while `(trace)` still lists it. Acceptance: after `(trace g)` and a new `(defun g ...)`, a call to `g` prints trace lines, or `(trace)` no longer lists `g`
+  - [ ] 22.1.11. In interpreted mode, tail calls through `let`, `funcall`, `apply`, `multiple-value-call` and an `flet` function exhaust the stack, and a self call in tail position inside a method exhausts it in both modes. Acceptance: each of those loops runs 3,000,000 iterations in both modes without `storage-condition`
+  - [ ] 22.1.12. An error inside a finalizer escapes past every handler and ends the process. Acceptance: a finalizer that calls `error` prints a warning naming the finalizer and the error, and the forms after the collection run
+  - [ ] 22.1.13. In interpreted mode a closure used as a finalizer keeps its object alive, so the finalizer never runs. Acceptance: a closure finalizer that does not refer to its object runs after two `(ext:gc)` calls in both modes
+  - [ ] 22.1.14. `(slot-makunbound pt 'y)` on a structure reports `%INSTANCE-WRAPPER cannot be called`. Acceptance: it signals an error whose report names the slot and the structure
+  - [ ] 22.1.15. `ext:*gc-nursery-bytes*` is exported but unbound. Acceptance: it holds the nursery size in bytes
+  - [ ] 22.1.16. A write to a closed pipe signals a `simple-error` reading "WriteFailed", and after a handler deals with it the process still prints `error: WriteFailed` and exits 1. A script piped into `head -1` prints the same Zig error. Acceptance: the write signals a `stream-error` naming the stream, a handled error does not change the exit code, `(ext:exit 9)` in the handler exits 9, and an unhandled broken pipe in a script exits without printing a Zig error name
+  - [ ] 22.1.17. `directory` treats `*` inside a name as a wildcard while `wild-pathname-p` says that pathname is not wild. Acceptance: `(wild-pathname-p #p"a*b.txt")` is true, and `?` in a name matches one character in `directory`
+  - [ ] 22.1.18. Reports that name an internal function instead of the problem: `(proclaim '(optimize (speed 4)))` reports `%PROCLAIM cannot be called`, `(compile nil '(lambda () (let ((1 2)) 1)))` reports `%COMPILE-LAMBDA cannot be called`, and `(eval '(do ((1 2)) (t)))` reports "An argument is not of the type the function needs.". Acceptance: each report names the bad value and the form it appeared in, and a bad optimize value or unknown quality warns and is ignored
+  - [ ] 22.1.19. Conditions with no report: `(compile nil '(lambda () (if)))` reports `#<PROGRAM-ERROR>`, a `defpackage` with an unknown option reports `#<PROGRAM-ERROR>`, and a plain `style-warning` reports `#<STYLE-WARNING>`. Acceptance: each report says what was wrong
+  - [ ] 22.1.20. `do` accepts a step list whose variable is not a symbol: `(do ((current l (cdr current)) ((atom current) nil)) ...)` binds a variable named `(ATOM CURRENT)`. Acceptance: it signals an error naming the bad variable
+  - [ ] 22.1.21. Every file failure is a plain `file-error` reporting "File error on X." with no reason. Acceptance: opening a missing file, opening an existing file with `:if-exists :error`, and deleting a missing file each report the reason, and each signals a `file-error` subtype zisp exports
+  - [ ] 22.1.22. A decoding error offers no restarts, and writing a character a stream cannot encode signals a `type-error`. Acceptance: a decoding error offers `use-value`, and a handler using it with `"?"` reads `"hi?"` from bytes `68 69 FF`, and writing `λ` to a `:latin-1` stream signals an encoding error that names the character and the stream
+- [ ] 22.2. Compiler diagnostics
+  - [ ] 22.2.1. The compiler warns about a constant that conflicts with a declared or required type, such as `(car 5)` or a fixnum variable bound to `"str"`, and `compile` returns T for warnings-p. Acceptance: both cases warn, with the same warnings-p and failure-p as SBCL
+  - [ ] 22.2.2. The compiler warns about a call to a known function with the wrong argument count, as `(car 1 2)` or `(cons 1)`, and about an unknown keyword, as `(position 1 (list 1) :bogus 2)`. Acceptance: each warns with the same severity as SBCL
+  - [ ] 22.2.3. The compiler gives a style warning for a variable that is bound and never used, for a variable declared `ignore` that is used, and for an unknown declaration. Acceptance: each warns, and `(declaim (declaration bogus-decl))` silences the unknown-declaration warning
+  - [ ] 22.2.4. A compiler warning names the file, the top-level form it is in, and the source form it is about, and `compile-file` ends with a count of the warnings. Acceptance: compiling a file with one warning prints those four things
+  - [ ] 22.2.5. An error during macroexpansion inside `compile-file` is reported as a compiler error, the rest of the file compiles, and `compile-file` returns failure-p T. Calling the function later signals the error. Acceptance: a file whose second form uses a macro that calls `error` writes a fasl, reports the error, and returns T T
+  - [ ] 22.2.6. A read error inside `compile-file` reports the file, line and column, and `compile-file` returns NIL T T. Acceptance: a file with an unclosed list and a file naming a missing package each give that report and those values
+  - [ ] 22.2.7. Compiler notes: a `compiler-note` condition the compiler signals where it cannot open-code an operation under `(optimize speed)`, and a declaration that muffles conditions in a region of code. Acceptance: compiling the SBCL manual's `(zerop (mod (+ x y z) 3))` example with fixnum declarations and `(optimize speed)` signals at least one note, and the muffling declaration silences it
+  - [ ] 22.2.8. Redefining a function in a different file or with `defun` again gives a style warning naming the function. Acceptance: `(defun f () 1) (defun f () 2)` warns once, and a `*muffled-warnings*` binding silences it
+  - [ ] 22.2.9. Policy introspection: a function that prints the current optimize policy and one that restricts a quality to a minimum. Acceptance: after restricting safety to 1, `(declare (optimize (safety 0)))` code still checks types
+  - [ ] 22.2.10. `ext:*evaluator-mode*` accepts only `:interpret` and `:compile`. Acceptance: setting it to `:bogus` signals a `type-error`
+- [ ] 22.3. Types and declarations
+  - [ ] 22.3.1. Interpreted mode checks type declarations and `the`. Acceptance: `(defun f1 (x) (declare (fixnum x)) x)` then `(f1 "a")` signals `type-error` in both modes, and so do a `let` with a type declaration and `(the fixnum x)`
+  - [ ] 22.3.2. Every type declaration on a variable is checked, not only the first. Acceptance: with `(declare (type (integer 3 17) x) (type (integer 0 10) x))`, `(f5 15)` signals `type-error` in both modes
+  - [ ] 22.3.3. `ftype` proclamations are checked at calls and returns, and so are `values` declarations and a return type of NIL. Acceptance: `(declaim (ftype (function (fixnum) string) f4))` with `(defun f4 (x) x)` makes `(f4 1)` and `(f4 "a")` signal `type-error` in both modes
+  - [ ] 22.3.4. `(declaim (type fixnum *v*))` is enforced on `setf` and on binding. Acceptance: `(setf *v* "a")` and `(let ((*v* "b")) *v*)` each signal `type-error`
+  - [ ] 22.3.5. Specialized arrays for `(unsigned-byte 16)`, `(unsigned-byte 32)`, `(unsigned-byte 64)`, the signed widths, `fixnum`, `single-float`, `double-float` and the complex floats. Acceptance: `upgraded-array-element-type` returns each type itself, `(make-array 3 :element-type 'double-float)` holds `0.0d0`, and storing `"x"` in a `single-float` array or `-1` in an `(unsigned-byte 32)` array signals `type-error`
+  - [ ] 22.3.6. IEEE special values: constants for positive and negative infinity in each float format, predicates for infinity, NaN, trapping NaN and denormals, and a macro that masks float traps in its body. Acceptance: inside the macro with traps masked, `(/ 1.0 0.0)` returns positive infinity, the infinity predicate is true of it, and `(- inf inf)` satisfies the NaN predicate
+  - [ ] 22.3.7. `defglobal`: a global variable that cannot be bound dynamically. Acceptance: `(defglobal *g* 10)` defines it, and `(let ((*g* 1)) ...)` signals an error
+  - [ ] 22.3.8. Redefining a constant with a value that is not `eql` signals an error with a `continue` restart and keeps the old value. Acceptance: a second `(defconstant +c+ '(1 4))` signals, and after `continue` `+c+` still holds the first list
+  - [ ] 22.3.9. Redefining a structure with different slots signals an error with a `continue` restart. Acceptance: `(defstruct rs a b)` then `(defstruct rs a)` signals before redefining
+  - [ ] 22.3.10. `(setf (slot-value pt 'x) "str")` on a structure slot declared `:type fixnum` signals `type-error`. Acceptance: it does, and the slot keeps its value
+- [ ] 22.4. Block compilation and declarations
+  - [ ] 22.4.1. `compile-file` takes `:block-compile` and `:entry-points`, and block compilation makes calls between functions in the file local, leaving only the entry points defined globally. Acceptance: with `:entry-points '(bfun2)`, the entry point works and the other function in the file is not `fboundp`
+  - [ ] 22.4.2. The declarations `freeze-type`, `maybe-inline`, `global` and `always-bound` are accepted with SBCL's meaning. Acceptance: a `maybe-inline` function is inlined where a local `inline` declaration asks for it, and reading an `always-bound` variable that was never bound is rejected at declaration time
+- [ ] 22.5. Startup, exit, and the command line
+  - [ ] 22.5.1. `ext:exit` takes `:code`, `:abort` and `:timeout`. Acceptance: `(ext:exit :code 7)` exits with 7, and `(unwind-protect (ext:exit :code 3 :abort t) (write-line "cleanup"))` exits with 3 and prints nothing
+  - [ ] 22.5.2. `ext:*init-hooks*`, `ext:*exit-hooks*` and `ext:*save-hooks*` run at startup, at exit, and before `save-image`. Acceptance: a function pushed onto `*exit-hooks*` runs before `(ext:exit :code 2)` exits with 2, and one on `*init-hooks*` saved in an image runs when the image starts
+  - [ ] 22.5.3. zisp loads `~/.zisprc` at startup when it exists, and `--no-userinit` skips it. Acceptance: with HOME pointing at a directory whose `.zisprc` defines a variable, the variable is bound in the REPL, and unbound with `--no-userinit`
+  - [ ] 22.5.4. The options `--noinform`, `--disable-debugger`, `--non-interactive` and `--noprint`. Acceptance: with `--disable-debugger`, an unhandled error prints the report and a backtrace and exits 1 without reading more input, and with `--noprint`, piped `(+ 1 2) (print :x)` prints only `:X`
+  - [ ] 22.5.5. A `--control-stack-size` option. Acceptance: recursion 1,000,000 deep that exhausts the default stack completes with a larger size
+  - [ ] 22.5.6. `--script` with no file name reads the script from stdin. Acceptance: `echo '(write-line "from stdin")' | zisp --script` prints `from stdin` and exits 0
+  - [ ] 22.5.7. A variable holding the full argument vector including the program path, and one holding the path of the running image. Acceptance: a script run as `zisp --script f.lisp a b` sees the program path followed by its arguments
+  - [ ] 22.5.8. `ext:disable-debugger` and `ext:enable-debugger`. Acceptance: after `(ext:disable-debugger)`, an unhandled error prints the report and a backtrace and exits 1, and `enable-debugger` restores the `Debug>` prompt
+  - [ ] 22.5.9. Lisp handlers for SIGHUP, SIGTERM and SIGQUIT, and a `without-interrupts` macro that defers them. Acceptance: a handler installed for SIGHUP runs when the process receives SIGHUP, and a signal sent inside `without-interrupts` is handled after the body ends
+  - [ ] 22.5.10. SIGTERM makes zisp exit through `ext:exit`, so `unwind-protect` cleanups run. Acceptance: `kill -TERM` during `(unwind-protect (sleep 10) (write-line "cleanup"))` prints `cleanup`
+  - [ ] 22.5.11. A function returning the whole environment as a list of `NAME=value` strings. Acceptance: its result contains `HOME=` followed by the value of HOME
+  - [ ] 22.5.12. Running a program returns a process object: `:wait nil`, process status and exit code, killing and waiting for the process, `:stream` input and output, `:environment` and `:directory`. Acceptance: a test starts `cat` with `:wait nil` and stream input and output, writes a line and reads it back, closes the input, waits, and gets exit code 0, and runs `pwd` with `:directory` set and reads that directory
+- [ ] 22.6. Debugger, trace, and backtrace
+  - [ ] 22.6.1. `trace` takes `:condition`, `:break`, `:print`, `:print-after`, `:report` and `:wherein`, with a way for those forms to read the traced call's arguments. Acceptance: for each option, a scripted session matches SBCL's behavior on `(trace fact :condition ...)` and the others listed in the SBCL manual's chapter on tracing
+  - [ ] 22.6.2. `trace` accepts `(method name specializers)`, local functions written `(labels name :in outer)` and `(flet name :in outer)`, and a package name, which traces every function in the package. Acceptance: tracing `(method area (integer))` prints the method's call and return
+  - [ ] 22.6.3. `(trace gf :methods t)` traces each method of a generic function as well. Acceptance: calling the generic function prints the generic function's call and, nested inside it, the method's
+  - [ ] 22.6.4. Trace output numbers each call's depth and indents nested calls, and a call with no arguments prints as `(G0)`. A traced function that exits non-locally prints a line saying so. Acceptance: `(fact 3)` traced prints depths 0 to 3 indented, and `(catch 'k (h 1))` with `h` throwing prints an exited-non-locally line
+  - [ ] 22.6.5. `trace` of an undefined name warns and does not trace it, instead of entering the debugger. Acceptance: `(trace no-such-fn)` prints a warning and returns NIL
+  - [ ] 22.6.6. `*break-on-signals*` enters the debugger with a `continue` restart that resumes signaling. Acceptance: `(let ((*break-on-signals* 'warning)) (signal 'simple-warning ...) :done)` with `continue` chosen returns `:done`
+  - [ ] 22.6.7. Backtrace frames name local and anonymous functions as `(FLET LOC :IN LF)` and `(LAMBDA (Z))`, and show defaulted optional and keyword arguments. Acceptance: the backtrace for an error inside `loc`, inside an anonymous function, and inside `(ss 1)` with defaulted `k` and `q` matches those forms
+  - [ ] 22.6.8. Debugger commands to return a value from a selected frame and to restart a frame. Acceptance: returning 41 from `inner` in `(+ 1 (inner 5))` makes the form return 42, and restarting the frame after redefining `inner` reruns it with the new definition
+  - [ ] 22.6.9. At `Debug>`, an integer with no matching restart is evaluated, and a restart can be named by an unambiguous prefix. Acceptance: `41` prints 41, and `:r ab` chooses `abort`
+  - [ ] 22.6.10. The debugger banner shows the frame where the error happened and its source form. Acceptance: the banner for `(car x)` inside `inner` shows `(INNER 5)` and `(CAR X)`
+  - [ ] 22.6.11. Debugger commands that reprint the condition and restarts, print the current frame's call, and describe the current frame's function. Acceptance: a scripted session runs each and matches the expected output
+  - [ ] 22.6.12. Breakpoints: set one at a function's start or end or at a code location, list and delete them, with an optional condition and printing. Acceptance: a breakpoint at the start of `fact` with a condition on its argument stops only when the condition holds
+  - [ ] 22.6.13. `ext:backtrace` takes `:count`, and there is a function that prints a backtrace to a stream and one that calls a function on each frame. Acceptance: `(ext:backtrace :count 1)` returns one frame, and mapping over frames with `:count 3` calls the function 3 times
+  - [ ] 22.6.14. A hook that replaces the debugger for every entry, including `break`, and a variable of printer settings bound while the debugger prints. Acceptance: a function in the hook is called by `(break)`, and binding `*print-length*` to 2 in the debugger's settings shortens a long list in a frame
+- [ ] 22.7. Reader, packages, and Unicode
+  - [ ] 22.7.1. Package-local nicknames: `defpackage` takes `:local-nicknames`, `:package-local-nicknames` is in `*features*`, and there are functions to add, remove and list them. Acceptance: inside a package with `(:local-nicknames (:bar :foo))`, `bar:x` reads as `foo:x`, and outside it `bar` is not a nickname
+  - [ ] 22.7.2. Package locks: the `COMMON-LISP` and `EXT` packages are locked, and defining, binding, unexporting or renaming their symbols signals a `package-error` subtype with a restart that proceeds. Acceptance: `(defun list (x) x)`, `(defmacro when (a) a)`, `(unexport 'car "CL")` and `(rename-package "CL" "CL2")` each signal, and a `without-package-locks` body allows them
+  - [ ] 22.7.3. A `defpackage` that differs from the existing package warns. Acceptance: `(defpackage :p2 (:export #:a #:b))` then `(defpackage :p2 (:export #:a))` warns naming `P2:B`
+  - [ ] 22.7.4. `pkg::(a b c)` reads every symbol in the list in that package. Acceptance: `(read-from-string "foo::(a b c)")` returns `(foo::a foo::b foo::c)`
+  - [ ] 22.7.5. The reader normalizes symbol names to NFKC. Acceptance: `(symbol-name (read-from-string "ﬁx"))` is `"FIX"`
+  - [ ] 22.7.6. Decimal rational syntax. Acceptance: `1.5r0` reads as `3/2`, and with `*read-default-float-format*` bound to `rational`, `0.1` reads as `1/10`
+  - [ ] 22.7.7. `#\u00e1`, `#\ue1` and `#\u+00e1` read as the character with that code. Acceptance: each reads as `(code-char 225)`
+  - [ ] 22.7.8. `digit-char-p` and `alphanumericp` accept Unicode decimal digits. Acceptance: `(digit-char-p (code-char #x0663))` is 3, and `(alphanumericp (code-char #x0663))` is true
+  - [ ] 22.7.9. Unicode property functions: general category, script, block, east Asian width, numeric value, whitespace, and the break classes. Acceptance: the general category of `#\a` is `:Ll`, and the script of `(code-char 955)` is Greek
+  - [ ] 22.7.10. Unicode string functions: NFC, NFD, NFKC and NFKD normalization, casefold, titlecase, and canonical-equivalence comparison. Acceptance: `é` as one code point and as `e` plus a combining accent compare equal, and casefold of `"Straße"` is `"strasse"`
+  - [ ] 22.7.11. Breaking a string into graphemes, words, sentences and lines. Acceptance: `e` plus a combining accent is one grapheme
+- [ ] 22.8. Collector, hash tables, random numbers, and time
+  - [ ] 22.8.1. `ext:gc` takes `:full` and `:gen`. Acceptance: `(ext:gc :full t)` runs a full collection, counted as one in `room`'s figures
+  - [ ] 22.8.2. `ext:finalize` takes `:dont-save`, which drops the finalizer from a saved image. Acceptance: a finalizer registered with `:dont-save t` is absent after the image is loaded
+  - [ ] 22.8.3. `ext:weak-pointer` names a class, and the predicate is also available as `weak-pointer-p`. Acceptance: `(find-class 'ext:weak-pointer)` returns a class
+  - [ ] 22.8.4. `*after-gc-hooks*`, total bytes allocated, bytes allocated between collections as a settable value, total collection time, generation figures, a function that reports the path from roots to an object, and a macro that pins objects for its body. Acceptance: a hook function runs after `(ext:gc)`, and total bytes allocated grows by at least 8000 after allocating 1000 conses
+  - [ ] 22.8.5. `make-hash-table` takes `:hash-function`, and a new test can be defined by name with its hash function. Acceptance: a table with test `ci=` on `string-equal` finds `"a"` stored as `"A"`
+  - [ ] 22.8.6. `make-hash-table` takes `:synchronized`, and a macro holds a table's lock for its body. Acceptance: `(make-hash-table :synchronized t)` returns a table whose synchronized predicate is true
+  - [ ] 22.8.7. A function makes a random state from an integer or an octet vector seed. Acceptance: the same seed gives the same sequence in two runs, and seeds 1 and 2 give different first values
+  - [ ] 22.8.8. `with-timeout` and `with-deadline`, signaling a timeout condition, and `:timeout` on waits. Acceptance: `(handler-case (with-timeout 0.1 (loop)) (timeout () :timed-out))` returns `:timed-out`
+  - [ ] 22.8.9. `ext:delete-directory` takes `:recursive` and returns the directory's truename. Acceptance: it deletes a directory holding files and a subdirectory
+  - [ ] 22.8.10. A function that returns the storage vector of a multidimensional array, and one that returns seconds and microseconds since the epoch. Acceptance: the storage vector of a 2 by 2 array of 1 to 4 is `#(1 2 3 4)`
+- [ ] 22.9. Streams, encodings, and files
+  - [ ] 22.9.1. External formats `:ascii`, `:utf-16le`, `:utf-16be`, `:utf-32le`, `:utf-32be`, `:cp1252`, and the aliases `:latin1` and `:iso-8859-1`. Acceptance: each round-trips `"café"` through a file, or signals an encoding error where the format cannot hold `é`
+  - [ ] 22.9.2. An external format can be a list with `:newline` and `:replacement`. Acceptance: `'(:utf-8 :replacement #\?)` reads bytes `68 69 FF` as `"hi?"`, and `'(:utf-8 :newline :crlf)` reads `a\r\nb\r\n` as two lines `a` and `b`
+  - [ ] 22.9.3. Functions that encode a string to an octet vector and decode an octet vector to a string in a given external format. Acceptance: `"café"` in UTF-8 is `#(99 97 102 195 169)`, and `#(99 97 102 233)` in Latin-1 is `"café"`
+  - [ ] 22.9.4. A variable holding the default external format, used by `open` when none is given. Acceptance: binding it to `:latin-1` makes `open` read a Latin-1 file correctly
+  - [ ] 22.9.5. Bivalent streams: `open` with `:element-type :default` allows both `read-byte` and `read-char`. Acceptance: reading a byte then a character from one stream returns `99` then `#\a` for a file starting `ca`
+  - [ ] 22.9.6. `stream-external-format` of a binary stream returns `:latin-1`. Acceptance: it does for an `(unsigned-byte 8)` stream
+  - [ ] 22.9.7. Namestrings starting with `~/` or `~user/` name a home directory. Acceptance: `(probe-file "~/")` returns the home directory, and `(pathname-directory "~/foo.txt")` is `(:absolute :home)`
+  - [ ] 22.9.8. Native namestrings: functions that convert between a pathname and the operating system's file name with no wildcard parsing. Acceptance: the native name `/tmp/a*b[1].txt` round-trips unchanged
+  - [ ] 22.9.9. A function that calls a function on each file or directory in a directory. Acceptance: on a directory with two files and one subdirectory, it is called three times
+  - [ ] 22.9.10. `*module-provider-functions*`, `*ed-functions*` and `*muffled-warnings*`. Acceptance: a provider pushed onto the first is called by `(require "bar")`, a function on the second is called by `(ed "foo.lisp")`, and binding the third to `warning` silences `(warn "x")`
+- [ ] 22.10. CLOS and the metaobject protocol
+  - [ ] 22.10.1. A generic function with no applicable primary method calls `no-primary-method`, which users can specialize. Acceptance: a method on `no-primary-method` for a generic function with only a `:before` method supplies the call's value
+  - [ ] 22.10.2. The metaobject protocol functions `compute-discriminating-function`, `standard-instance-access`, `funcallable-standard-instance-access`, `make-method-lambda`, `extract-lambda-list`, `extract-specializer-names`, `ensure-generic-function-using-class`, `add-direct-method`, `remove-direct-method`, and the dependent protocol `add-dependent`, `remove-dependent`, `map-dependents`, `update-dependent`. Acceptance: a generic function class whose `compute-discriminating-function` method counts calls reports 2 after two calls, and a dependent receives `update-dependent` when a method is added
+  - [ ] 22.10.3. Extensible sequences: a user class can inherit from `sequence`, and `length`, `elt`, `find`, `position`, `subseq`, `reduce`, `sort` and `copy-seq` work on it through a protocol of generic functions. Acceptance: a user sequence class holding 1, 2, 3 gives the same results as SBCL for those functions
+- [ ] 22.11. Foreign function interface
+  - [ ] 22.11.1. C structs passed and returned by value. Acceptance: a C function returning a two-double struct gives both fields, and one taking it by value returns their sum
+  - [ ] 22.11.2. Union, enum and boolean foreign types. Acceptance: a union of int and float set through the float reads `1065353216` through the int, an enum maps `:blue` to its integer, and a C function returning a one-byte boolean gives T
+  - [ ] 22.11.3. C string arguments and results take an external format. Acceptance: a Latin-1 C string passes `é` as one byte
+  - [ ] 22.11.4. A Lisp array of `(unsigned-byte 8)` can be passed to C in place for the length of a body. Acceptance: `memset` on such an array sets its elements
+  - [ ] 22.11.5. A function returning errno after a foreign call, the same on Linux and macOS. Acceptance: after a C function sets errno to 7, it returns 7 on both
+  - [ ] 22.11.6. Libraries loaded before `ext:save-image` are loaded again when the image starts. Acceptance: a `defcfun` from a loaded library works in the restarted image
+  - [ ] 22.11.7. A function that unloads a library. Acceptance: after unloading, a call to one of its functions signals an error
+  - [ ] 22.11.8. `defcfun` defines the function even when no loaded library has it yet, and a call signals an undefined foreign function error until one does. Acceptance: defining a missing function succeeds, the call signals, and the call works after the library loads
+  - [ ] 22.11.9. No fixed limit on callbacks. Acceptance: 100 `:int` callbacks can be defined and each returns its own value when called from C
+  - [ ] 22.11.10. zisp builds as a C shared library with an entry point that initializes it and one that evaluates a string. Acceptance: a C program linked against it evaluates `(+ 1 2)` and gets 3
+- [ ] 22.12. Threads, timers, and sockets beyond Phases 18 and 19
+  - [ ] 22.12.1. Atomic operations: compare-and-swap on a place and atomic increment. Acceptance: 8 threads each atomically increment one counter 100000 times and the counter ends at 800000
+  - [ ] 22.12.2. Semaphores with signal, wait and a wait timeout. Acceptance: a thread waiting on a semaphore resumes when another signals it, and a wait with a timeout returns NIL when no one signals
+  - [ ] 22.12.3. Memory barriers. Acceptance: the barrier macro returns its body's value
+  - [ ] 22.12.4. Interrupting and terminating a thread. Acceptance: an interrupt that throws out of a sleeping thread ends its sleep, and a terminated thread's join reports it was aborted
+  - [ ] 22.12.5. Recursive locks, a lock acquire timeout, and a deadlock condition. Acceptance: nesting a recursive lock in one thread succeeds, and two threads taking two locks in opposite order signal the deadlock condition in one of them
+  - [ ] 22.12.6. Listing threads, thread names, a liveness predicate, the main thread, reading a special variable's value in another thread, and `join-thread :timeout`. Acceptance: a thread made with a name appears in the list under that name, and joining a thread that never ends with a timeout returns the default
+  - [ ] 22.12.7. Timers that call a function after a delay or repeatedly. Acceptance: a timer scheduled for 0.1 seconds runs its function, checked by waiting on a semaphore it signals rather than by the clock
+  - [ ] 22.12.8. A thread-safe queue and mailbox. Acceptance: one thread sends 42 to a mailbox and another receives 42
+  - [ ] 22.12.9. UDP, IPv6 and Unix-domain sockets, and host name lookup. Acceptance: a UDP datagram sent to a socket on `::1` is received, a Unix-domain stream socket echoes a line, and looking up `localhost` returns a loopback address
+  - [ ] 22.12.10. Socket options for address reuse, keep-alive, TCP_NODELAY and broadcast, and non-blocking mode. Acceptance: each option reads back the value set
+- [ ] 22.13. Developer tools
+  - [ ] 22.13.1. A per-function profiler that counts calls, time and bytes allocated for named functions. Acceptance: profiling a function called twice reports 2 calls
+  - [ ] 22.13.2. A sampling profiler that runs in a normal build from Lisp, with a mode that samples allocation. Acceptance: profiling a loop that spends most of its time in one function lists that function first
+  - [ ] 22.13.3. Code coverage for Lisp programs: record which forms ran and write a report. Acceptance: for a file with a function that has two branches, calling it on one branch reports one branch covered and one not
+  - [ ] 22.13.4. Introspection: a function's lambda list, the file and position where a name is defined, and which functions call a function. Acceptance: the lambda list of `(defun my-fn (a &optional (b 2) &key c))` is `(a &optional (b 2) &key c)`, its definition source is the file it was loaded from, and a caller defined in that file is listed as calling it
+  - [ ] 22.13.5. MD5 of a string, octet vector or file. Acceptance: the MD5 of `"abc"` is `900150983cd24fb0d6963f7d28e17f72`
+  - [ ] 22.13.6. POSIX bindings for process IDs, the working directory, file status, and file descriptors. Acceptance: the process ID matches the one `ps` reports for the process, and the mode from file status of `/etc/hosts` matches `stat`
+  - [ ] 22.13.7. Reading C constants and struct layouts from headers. Acceptance: the value of `O_CREAT` and the size of `struct stat` read from the system headers match what a C program compiled on the same machine prints
+  - [ ] 22.13.8. `rotate-byte`. Acceptance: `(rotate-byte 3 (byte 32 0) 1)` is 8
+  - [ ] 22.13.9. REPL commands and input history: listing commands, changing and printing the directory, loading and compiling files, and recalling earlier inputs by number. Acceptance: a scripted session runs each command and matches the expected output
+  - [ ] 22.13.10. SIMD vector operations on x86-64 and aarch64. Acceptance: adding two vectors of four single-floats with the SIMD operations gives the element-wise sums
 ---
 
 Compliance Tracking
@@ -945,9 +1164,7 @@ File-pass-rate is a coarse proxy — each file contains many `(deftest)` calls, 
 
 Threading and Other Deferrals
 
-Threading is out of scope until Phase 9 at minimum. When it arrives: bordeaux-threads-compatible API, per-thread nurseries, per-thread allocators, GC stop-the-world coordination. Foreign-thread callbacks and lock-free hash tables follow.
-
-Benchmarks (`cl-bench`) wire in once Phase 5 lands and track regressions per commit. Memory-safety audit of unsafe casts inside the GC happens at the Phase 5 / Phase 9 boundaries (the two places it matters most).
+Threading is Phase 18. The collector's unsafe-cast audit is 9.7. Benchmarks against SBCL are Phase 17.
 
 ---
 

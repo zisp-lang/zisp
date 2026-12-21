@@ -111,8 +111,15 @@ tests/run-bench.sh clisp
 REPEATS=1 ONLY="tak boyer" tests/run-bench.sh sbcl
 ```
 
+After an untimed warm-up run, each benchmark's check compares what the run
+computed with a known value, and a wrong value signals `BENCHMARK-MISMATCH`.
 A benchmark that signals an error gets a `NAME error CONDITION` line, and the
 script fails unless that error is listed in it for that implementation.
+
+`tests/compare-bench.sh` reads those files and prints each benchmark's time
+under zisp, SBCL, and CLISP, the zisp/SBCL and zisp/CLISP ratios, and the
+geometric mean of each ratio. It compares the `zisp-compile` results unless
+given `zisp`.
 
 ## Build options
 
