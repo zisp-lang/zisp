@@ -56,3 +56,8 @@ test "a backtrace places a call a macro built where the macro was called" {
     const checked = try runCorpus("backtrace-macroexpand.lisp", @embedFile("../lisp/backtrace-macroexpand.lisp"));
     try testing.expectEqual(@as(u32, 6), checked);
 }
+
+test "a backtrace lists the calls tail calls replaced, eight at most for one call" {
+    const checked = try runCorpus("backtrace-tail-calls.lisp", @embedFile("../lisp/backtrace-tail-calls.lisp"));
+    try testing.expectEqual(@as(u32, 6), checked);
+}

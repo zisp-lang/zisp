@@ -65,6 +65,20 @@ pub const CallFrame = struct {
     form: Value,
     chain_mark: usize,
 };
+
+/// A call a tail call replaced, kept so a backtrace still lists it.
+/// `frame` is the index in `call_frames` of the call that replaced it,
+/// and its arguments are copied into `tail_arguments`.
+pub const TailCaller = struct {
+    function: Value,
+    form: Value,
+    frame: usize,
+    args_start: usize,
+    args_len: usize,
+};
+
+/// How many of the calls one frame's tail calls replaced are kept.
+pub const KEPT_TAIL_CALLERS = 8;
 pub const GoTarget = struct { id: u64, pos: Value };
 
 /// The optimize qualities, each from 0 to 3, that compiled code is made
@@ -135,6 +149,8 @@ pub const Evaluator = struct {
     // The closure calls in progress, which the debugger and `backtrace`
     // read.
     call_frames: std.ArrayList(CallFrame) = .empty,
+    tail_callers: std.ArrayList(TailCaller) = .empty,
+    tail_arguments: std.ArrayList(Value) = .empty,
     // The form whose function is about to be applied, which the frame
     // the application pushes records. Fixnum zero when a native called
     // the function.
@@ -308,6 +324,8 @@ pub const Evaluator = struct {
         self.tagbody_stack.deinit(self.allocator);
         self.catch_stack.deinit(self.allocator);
         self.call_frames.deinit(self.allocator);
+        self.tail_callers.deinit(self.allocator);
+        self.tail_arguments.deinit(self.allocator);
         self.console_buffer.deinit(self.allocator);
         if (self.owned_positions) |table| {
             table.deinit();
@@ -821,7 +839,8 @@ pub const Evaluator = struct {
 
     /// Offer a failure a native raised to the handlers `handler-bind`
     /// established, where it was raised and before anything unwinds, and
-    /// then to the debugger when the REPL is reading from a person. A
+    /// then to `invoke-debugger` when `*debugger-hook*` is set or the REPL
+    /// is reading from a person. A
     /// failure that has already been offered, an `error` call among them,
     /// carries its condition in `error_condition` and is passed on as is.
     pub fn signalFailure(self: *Evaluator, failure: Error) Error {
@@ -864,8 +883,11 @@ pub const Evaluator = struct {
         const handled = !symbol_mod.symbol(clusters).value_cell.equalsRaw(value.NIL);
         const interactive_sym = self.interner.intern("*%INTERACTIVE-DEBUGGER*") catch return err;
         const interactive_cell = symbol_mod.symbol(interactive_sym).value_cell;
-        const interactive = !interactive_cell.equalsRaw(value.NIL) and
-            !interactive_cell.equalsRaw(value.SPECIAL_UNBOUND);
+        const hook_sym = self.interner.intern("*DEBUGGER-HOOK*") catch return err;
+        const hook_cell = symbol_mod.symbol(hook_sym).value_cell;
+        const interactive = (!interactive_cell.equalsRaw(value.NIL) and
+            !interactive_cell.equalsRaw(value.SPECIAL_UNBOUND)) or
+            (!hook_cell.equalsRaw(value.NIL) and !hook_cell.equalsRaw(value.SPECIAL_UNBOUND));
         // A failure inside a handler is recorded even with no handler left
         // to take it, so the frames it unwinds through do not offer it to
         // the handler that is running.
@@ -1226,7 +1248,7 @@ pub const Evaluator = struct {
             .chain_mark = chain_mark,
         });
         self.call_form = .{ .raw = 0 };
-        defer self.call_frames.shrinkRetainingCapacity(frame_index);
+        defer self.popCallFrames(frame_index);
 
         // A tail jump refills one region on the Lisp stack. The args
         // feeding the current call are already bound into its frame by
@@ -1324,7 +1346,7 @@ pub const Evaluator = struct {
             if (head.equalsRaw(self.sym_if)) return self.tailIf(tail, out_buf);
             if (head.equalsRaw(self.sym_progn)) return self.tailProgn(tail, out_buf);
             self.current_form = form;
-            return .{ .value = try handler(self, tail) };
+            return .{ .value = handler(self, tail) catch |err| return self.signalFailure(err) };
         }
 
         if (@intFromPtr(self.macro_expander) != @intFromPtr(&defaultMacroExpander)) {
@@ -1348,6 +1370,7 @@ pub const Evaluator = struct {
         if (isFunction(fn_v) and asFunction(fn_v).kind == .closure and !asFunction(fn_v).keeps_caller) {
             // The calling frame's arguments may sit in the region the tail
             // call's arguments are about to fill, so it lets go of them.
+            try self.keepTailCaller();
             self.call_frames.items[self.call_frames.items.len - 1].args = &.{};
             out_buf.clear();
             var rest = tail;
@@ -1360,7 +1383,43 @@ pub const Evaluator = struct {
             return .{ .call = fn_v };
         }
 
-        return .{ .value = try self.applyFunction(fn_v, form) };
+        return .{ .value = self.applyFunction(fn_v, form) catch |err| return self.signalFailure(err) };
+    }
+
+    /// Drop the calls in progress from `len` on, with the calls their
+    /// tail calls replaced.
+    pub fn popCallFrames(self: *Evaluator, len: usize) void {
+        self.call_frames.shrinkRetainingCapacity(len);
+        var kept = self.tail_callers.items.len;
+        while (kept > 0 and self.tail_callers.items[kept - 1].frame >= len) kept -= 1;
+        if (kept == self.tail_callers.items.len) return;
+        self.tail_arguments.shrinkRetainingCapacity(self.tail_callers.items[kept].args_start);
+        self.tail_callers.shrinkRetainingCapacity(kept);
+    }
+
+    /// Record the innermost call before a tail call replaces it, keeping
+    /// the newest `KEPT_TAIL_CALLERS` for its frame.
+    pub fn keepTailCaller(self: *Evaluator) Error!void {
+        const index = self.call_frames.items.len - 1;
+        const frame = self.call_frames.items[index];
+        const callers = &self.tail_callers;
+        var first = callers.items.len;
+        while (first > 0 and callers.items[first - 1].frame == index) first -= 1;
+        if (callers.items.len - first == KEPT_TAIL_CALLERS) {
+            const oldest = callers.items[first];
+            self.tail_arguments.replaceRangeAssumeCapacity(oldest.args_start, oldest.args_len, &.{});
+            _ = callers.orderedRemove(first);
+            for (callers.items[first..]) |*later| later.args_start -= oldest.args_len;
+        }
+        const start = self.tail_arguments.items.len;
+        try self.tail_arguments.appendSlice(self.allocator, frame.args);
+        try callers.append(self.allocator, .{
+            .function = frame.function,
+            .form = frame.form,
+            .frame = index,
+            .args_start = start,
+            .args_len = frame.args.len,
+        });
     }
 
     fn tailIf(self: *Evaluator, args: Value, out_buf: *stack_mod.Region) Error!TailStep {

@@ -1,0 +1,11 @@
+INNER
+OUTER
+;; Debugger entered on TYPE-ERROR:
+;;   5 is not of type LIST.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> (("INNER" NIL (5)) ("OUTER" NIL NIL) ("%EVAL-WITH-ABORT" NIL ((OUTER))))
+Debug> ;;   0: (INNER 5)
+;;   1: (OUTER)
+;;   2: (%EVAL-WITH-ABORT (OUTER))
+Debug> ;; Aborted.

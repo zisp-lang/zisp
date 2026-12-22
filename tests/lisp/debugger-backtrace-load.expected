@@ -1,0 +1,6 @@
+;; Debugger entered on TYPE-ERROR:
+;;   5 is not of type LIST.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> (("LOADED-INNER" (2 24) (5)) ("LOADED-OUTER" (3 1) NIL) ("LOAD" NIL ("tests/lisp/backtrace-load-definitions.lisp")) ("%EVAL-WITH-ABORT" NIL ((LOAD "tests/lisp/backtrace-load-definitions.lisp"))))
+Debug> ;; Aborted.

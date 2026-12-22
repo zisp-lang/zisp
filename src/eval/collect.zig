@@ -328,6 +328,9 @@ fn updateRoots(e: *evacuate_mod.Evacuator, ev: *Evaluator) !void {
         try e.update(&frame.function);
         try e.update(&frame.form);
     }
+    // A copy runs only between top-level forms, where no call is in
+    // progress to have replaced another.
+    std.debug.assert(ev.tail_callers.items.len == 0);
     try e.update(&ev.call_form);
     evacuate_mod.Evacuator.root_source = "compiled code";
     if (ev.vm) |machine| {
@@ -599,6 +602,11 @@ fn pushEvaluatorState(marker: *mark_mod.Marker, ev: *Evaluator) !void {
         try marker.push(frame.function);
         try marker.push(frame.form);
     }
+    for (ev.tail_callers.items) |caller| {
+        try marker.push(caller.function);
+        try marker.push(caller.form);
+    }
+    for (ev.tail_arguments.items) |v| try marker.push(v);
     try marker.push(ev.call_form);
     mark_mod.Marker.source = "compiled code";
     if (ev.vm) |machine| {

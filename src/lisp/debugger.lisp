@@ -44,7 +44,9 @@ good while the debugger calls further in."
   "The closure calls in progress, innermost first, each as `(name
 position arguments)`. The name is a string, nil for an anonymous
 function, and the position is `(file line column)` for where the call was
-written, nil where that was not recorded. Taken while a condition is
+written, nil where that was not recorded. A call that a tail call
+replaced is listed after the call that replaced it, up to eight of them
+per call. Taken while a condition is
 being handled, from a debugger hook or the debugger, it starts at the
 call that signaled."
   (let* ((count (%frame-count))
@@ -53,15 +55,17 @@ call that signaled."
                                        :test #'equal)
                             return index))
          (start (if signaling
-                    (loop for index from signaling below count
-                          while (member (%frame-function-name index)
-                                        *%condition-system-functions* :test #'equal)
-                          finally (return index))
+                    (or (loop for index from signaling below count
+                              unless (member (%frame-function-name index)
+                                             *%condition-system-functions* :test #'equal)
+                                return index)
+                        count)
                     1)))
     (loop for index from start below count
           collect (list (%frame-function-name index)
                         (%frame-position index)
-                        (%frame-arguments index)))))
+                        (%frame-arguments index))
+          append (%frame-tail-callers index))))
 
 (defun %print-backtrace (stream)
   (let ((index 0))

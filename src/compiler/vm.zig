@@ -175,7 +175,7 @@ pub const VM = struct {
             .form = form,
             .chain_mark = self.chain_mark,
         });
-        errdefer ev.call_frames.shrinkRetainingCapacity(call_frame);
+        errdefer ev.popCallFrames(call_frame);
         try self.frames.append(self.allocator, .{
             .function = fn_v,
             .code = code,
@@ -194,10 +194,24 @@ pub const VM = struct {
     /// Give up the innermost frame: its dynamic bindings, the handlers
     /// it established, and its entry among the calls in progress.
     fn popFrame(self: *VM, ev: *Evaluator) Frame {
+        const fr = self.leaveFrame(ev);
+        ev.popCallFrames(fr.call_frame);
+        return fr;
+    }
+
+    /// Give up the innermost frame for a tail call, which takes over its
+    /// entry among the calls in progress and the calls it replaced.
+    fn leaveFrameForTailCall(self: *VM, ev: *Evaluator) Error!Frame {
+        try ev.keepTailCaller();
+        const fr = self.leaveFrame(ev);
+        ev.call_frames.shrinkRetainingCapacity(fr.call_frame);
+        return fr;
+    }
+
+    fn leaveFrame(self: *VM, ev: *Evaluator) Frame {
         const fr = self.frames.pop().?;
         if (ev.dynamicMark() > fr.dyn_mark) ev.unwindSpecials(fr.dyn_mark);
         self.dropHandlers(ev, fr.handler_base);
-        ev.call_frames.shrinkRetainingCapacity(fr.call_frame);
         return fr;
     }
 
@@ -974,9 +988,8 @@ pub const VM = struct {
             switch (f.kind) {
                 .compiled => {
                     if (mode == .tail and !f.keeps_caller) {
-                        const old = run.vm.frames.items[run.fi];
+                        const old = try run.vm.leaveFrameForTailCall(run.ev);
                         std.mem.copyForwards(Value, run.stack[old.base .. old.base + argc], run.stack[run.sp - argc .. run.sp]);
-                        _ = run.vm.popFrame(run.ev);
                         run.vm.sp = old.base + argc;
                         try run.vm.pushFrame(run.ev, callee, old.base, argc, old.want, .{ .raw = 0 });
                     } else {

@@ -23,6 +23,7 @@ pub fn registerFrames(ev: *Evaluator) !void {
     _ = try ev.defineNative("%FRAME-ARGUMENTS", &frameArgumentsFn);
     _ = try ev.defineNative("%FRAME-FORM", &frameFormFn);
     _ = try ev.defineNative("%FRAME-POSITION", &framePositionFn);
+    _ = try ev.defineNative("%FRAME-TAIL-CALLERS", &frameTailCallersFn);
     function.asFunction(try ev.defineNative("%FRAME-EVAL", &frameEvalFn)).preserves_values = true;
     _ = try ev.defineNative("%KEEP-CALLER-FRAME", &keepCallerFrameFn);
     _ = try ev.defineNative("%DEFINE-SYMBOL-MACRO", &defineSymbolMacroFn);
@@ -99,13 +100,43 @@ fn framePositionFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
     const frame = try frameAt(ev, args[0]);
+    return positionOf(ev, frame.form);
+}
+
+fn positionOf(ev: *Evaluator, form: Value) Error!Value {
     const table = ev.positions orelse return value.NIL;
-    const pos = table.userPosition(frame.form) orelse return value.NIL;
+    const pos = table.userPosition(form) orelse return value.NIL;
     var held = ev.heap.protect();
     defer held.close();
     try held.push(try ev.heap.allocString(pos.file));
     try held.push(Value.fromFixnum(pos.line));
     try held.push(Value.fromFixnum(pos.column));
+    return ev.heap.list(held.items());
+}
+
+/// `(%frame-tail-callers index)`: the calls the frame's tail calls
+/// replaced, newest first, each as `(name position arguments)`.
+fn frameTailCallersFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 1) return Error.WrongArgCount;
+    _ = try frameAt(ev, args[0]);
+    const index = ev.call_frames.items.len - 1 - @as(usize, @intCast(args[0].toFixnum()));
+    var held = ev.heap.protect();
+    defer held.close();
+    var position = ev.tail_callers.items.len;
+    while (position > 0) {
+        position -= 1;
+        const caller = ev.tail_callers.items[position];
+        if (caller.frame < index) break;
+        if (caller.frame > index) continue;
+        const entry = held.items().len;
+        try held.push(if (function.asFunction(caller.function).name) |name| try ev.heap.allocString(name) else value.NIL);
+        try held.push(try positionOf(ev, caller.form));
+        try held.push(try ev.heap.list(ev.tail_arguments.items[caller.args_start .. caller.args_start + caller.args_len]));
+        const described = try ev.heap.list(held.items()[entry..]);
+        while (held.items().len > entry) _ = held.pop();
+        try held.push(described);
+    }
     return ev.heap.list(held.items());
 }
 

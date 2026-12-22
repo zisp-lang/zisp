@@ -53,6 +53,18 @@ test "a keyword naming a restart invokes it" {
     try expectSession(@embedFile("../lisp/debugger-restart-keyword.lisp"), @embedFile("../lisp/debugger-restart-keyword.expected"));
 }
 
+test "backtrace at the debugger lists the calls made at the REPL" {
+    try expectSession(@embedFile("../lisp/debugger-backtrace.lisp"), @embedFile("../lisp/debugger-backtrace.expected"));
+}
+
+test "backtrace at the debugger lists the calls a loaded file made" {
+    try expectSession(@embedFile("../lisp/debugger-backtrace-load.lisp"), @embedFile("../lisp/debugger-backtrace-load.expected"));
+}
+
+test "backtrace at the debugger lists compiled calls a tail call replaced" {
+    try expectSession(@embedFile("../lisp/debugger-backtrace-compiled.lisp"), @embedFile("../lisp/debugger-backtrace-compiled.expected"));
+}
+
 test "the end of console input leaves nested debuggers and ends the REPL" {
     var aw = std.Io.Writer.Allocating.init(testing.allocator);
     defer aw.deinit();
