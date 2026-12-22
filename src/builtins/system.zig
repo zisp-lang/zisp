@@ -215,29 +215,29 @@ fn toStringFn(comptime escaping: Escaping) function.NativeFn {
 
 // --- load ---
 
-/// `(%load-file namestring print)`: evaluate the file at `namestring`,
-/// printing the value of each form when `print` is true. `load` binds the
-/// load variables around it.
+/// `(%load-file namestring print external-format)`: evaluate the file at
+/// `namestring`, printing the value of each form when `print` is true.
+/// `load` binds the load variables around it.
 fn loadFileFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
-    if (args.len != 2) return Error.WrongArgCount;
+    if (args.len != 3) return Error.WrongArgCount;
     if (!heap.isString(args[0])) return ev.typeMismatch(args[0], "STRING");
     const io = ev.io orelse return Error.FileError;
     const path = try heap.stringUtf8Alloc(ev.heap.allocator, args[0]);
     const truename = truenameOf(ev, io, path) catch return pathnames.fileFailure(ev, args[0]);
     defer ev.allocator.free(truename);
-    try loadFile(ev, path, truename, !args[1].equalsRaw(value.NIL));
+    try loadFile(ev, path, truename, !args[1].equalsRaw(value.NIL), try sourceFormat(ev, args[2]));
     return value.T;
 }
 
-/// `(%resolve-load-path namestring)`: the namestring of the file `load`
-/// reads for `namestring`, or nil when there is none.
+/// `(%resolve-load-path namestring external-format)`: the namestring of
+/// the file `load` reads for `namestring`, or nil when there is none.
 fn resolveLoadPathFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
-    if (args.len != 1) return Error.WrongArgCount;
+    if (args.len != 2) return Error.WrongArgCount;
     if (!heap.isString(args[0])) return ev.typeMismatch(args[0], "STRING");
     const io = ev.io orelse return Error.FileError;
-    const path = try resolveLoadPath(ev, try heap.stringUtf8Alloc(ev.heap.allocator, args[0]));
+    const path = try resolveLoadPath(ev, try heap.stringUtf8Alloc(ev.heap.allocator, args[0]), args[1]);
     _ = fs.modified(io, path) catch return value.NIL;
     return ev.heap.allocString(path);
 }
@@ -246,7 +246,7 @@ fn resolveLoadPathFn(p: *anyopaque, args: []const Value) Error!Value {
 /// has as it is, is that file. Otherwise it names a source file with the
 /// type `lisp` and its fasl: the fasl is loaded, and compiled from the
 /// source first when the source is newer or there is no fasl yet.
-fn resolveLoadPath(ev: *Evaluator, path: []const u8) Error![]const u8 {
+fn resolveLoadPath(ev: *Evaluator, path: []const u8, external_format: Value) Error![]const u8 {
     const io = ev.io orelse return Error.FileError;
     const cut = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
     if (std.mem.indexOfScalar(u8, path[cut..], '.') != null) return path;
@@ -260,7 +260,13 @@ fn resolveLoadPath(ev: *Evaluator, path: []const u8) Error![]const u8 {
         const stale = if (fasl_stat) |compiled| src.nanoseconds > compiled.nanoseconds else true;
         if (stale) {
             const compile_file = symbol_mod.symbol(try ev.interner.intern("COMPILE-FILE")).function_cell;
-            _ = try ev.callFunction(compile_file, &.{try ev.heap.allocString(source)});
+            var held = ev.heap.protect();
+            defer held.close();
+            try held.push(external_format);
+            try held.push(try ev.interner.internKeyword("EXTERNAL-FORMAT"));
+            const source_name = try ev.heap.allocString(source);
+            const items = held.items();
+            _ = try ev.callFunction(compile_file, &.{ source_name, items[1], items[0] });
         }
         return fasl;
     }
@@ -278,10 +284,10 @@ pub fn loadPath(ev: *Evaluator, path: []const u8) Error!void {
 
     var bindings = try PathVarBindings.bind(ev, "*LOAD-PATHNAME*", "*LOAD-TRUENAME*", path, truename);
     defer bindings.restore();
-    try loadFile(ev, path, truename, false);
+    try loadFile(ev, path, truename, false, .utf8);
 }
 
-fn loadFile(ev: *Evaluator, path: []const u8, truename: []const u8, print: bool) Error!void {
+fn loadFile(ev: *Evaluator, path: []const u8, truename: []const u8, print: bool, external_format: heap.ExternalFormat) Error!void {
     const source = try readFileAlloc(ev, ev.io.?, path);
     defer ev.allocator.free(source);
 
@@ -308,11 +314,13 @@ fn loadFile(ev: *Evaluator, path: []const u8, truename: []const u8, print: bool)
         try ev.bindSpecial(try ev.interner.internExtension("*EVALUATOR-MODE*"), try ev.interner.internKeyword("COMPILE"));
     }
 
-    var text = reader_mod.Source.init(source);
+    const decoded = if (std.mem.startsWith(u8, source, FASL_HEADER)) source else try decodeSource(ev, source, external_format);
+    defer if (decoded.ptr != source.ptr) ev.allocator.free(decoded);
+    var text = reader_mod.Source.init(decoded);
     // A script's `#!` line names the program that runs it.
-    if (std.mem.startsWith(u8, source, "#!")) {
-        const end = std.mem.indexOfScalar(u8, source, '\n') orelse source.len;
-        text.idx = @min(end + 1, source.len);
+    if (std.mem.startsWith(u8, decoded, "#!")) {
+        const end = std.mem.indexOfScalar(u8, decoded, '\n') orelse decoded.len;
+        text.idx = @min(end + 1, decoded.len);
         text.line = 2;
     }
     var rd = reader_mod.Reader.initFull(&text, ev.heap, ev.interner, try ev.sourcePositions(), try ev.keepSourceName(truename));
@@ -331,6 +339,25 @@ const FASL_HEADER = ";; zisp fasl (readable load-time forms)\n";
 
 pub fn readFileAlloc(ev: *Evaluator, io: std.Io, path: []const u8) Error![]u8 {
     return fs.readFile(io, ev.allocator, path);
+}
+
+/// The external format `load` or `compile-file` was given, where nil
+/// means the default.
+fn sourceFormat(ev: *Evaluator, v: Value) Error!heap.ExternalFormat {
+    if (v.equalsRaw(value.NIL)) return .utf8;
+    return streams.formatOf(ev, v);
+}
+
+/// `bytes` as the UTF-8 the reader takes. Latin-1 bytes are re-encoded
+/// into a new allocation, and UTF-8 comes back as it is.
+fn decodeSource(ev: *Evaluator, bytes: []u8, external_format: heap.ExternalFormat) Error![]u8 {
+    if (external_format == .utf8) return bytes;
+    var high: usize = 0;
+    for (bytes) |byte| high += @intFromBool(byte >= 0x80);
+    const out = try ev.allocator.alloc(u8, bytes.len + high);
+    var at: usize = 0;
+    for (bytes) |byte| at += std.unicode.utf8Encode(byte, out[at..]) catch unreachable;
+    return out;
 }
 
 fn truenameOf(ev: *Evaluator, io: std.Io, path: []const u8) ![:0]u8 {
@@ -559,19 +586,22 @@ pub fn compileSourceNamed(ev: *Evaluator, source: []const u8, file: []const u8, 
     }
 }
 
-/// `(%compile-file source-namestring fasl-namestring)`: minimal
+/// `(%compile-file source-namestring fasl-namestring external-format)`: minimal
 /// compilation of the source file into the fasl. `compile-file` binds the
 /// compile-file variables around it and answers its values.
 fn compileFileFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
-    if (args.len != 2) return Error.WrongArgCount;
-    for (args) |arg| if (!heap.isString(arg)) return ev.typeMismatch(arg, "STRING");
+    if (args.len != 3) return Error.WrongArgCount;
+    for (args[0..2]) |arg| if (!heap.isString(arg)) return ev.typeMismatch(arg, "STRING");
+    const external_format = try sourceFormat(ev, args[2]);
     const path = try heap.stringUtf8Alloc(ev.heap.allocator, args[0]);
     const fasl_path = try heap.stringUtf8Alloc(ev.heap.allocator, args[1]);
 
     const io = ev.io orelse return Error.FileError;
-    const source = try readFileAlloc(ev, io, path);
-    defer ev.allocator.free(source);
+    const read = try readFileAlloc(ev, io, path);
+    defer ev.allocator.free(read);
+    const source = try decodeSource(ev, read, external_format);
+    defer if (source.ptr != read.ptr) ev.allocator.free(source);
 
     const chains = try enterNullLexicalEnvironment(ev);
     defer ev.env.restoreChains(chains);

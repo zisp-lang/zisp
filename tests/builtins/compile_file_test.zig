@@ -840,11 +840,11 @@ test "the load natives check their arguments" {
     try testing.expect((try fx.evalStr(
         \\(flet ((type-error-p (thunk) (handler-case (progn (funcall thunk) nil) (type-error () t)))
         \\       (program-error-p (thunk) (handler-case (progn (funcall thunk) nil) (program-error () t))))
-        \\  (and (type-error-p (lambda () (cl::%load-file 5 nil)))
+        \\  (and (type-error-p (lambda () (cl::%load-file 5 nil nil)))
         \\       (program-error-p (lambda () (cl::%load-file "x")))
-        \\       (type-error-p (lambda () (cl::%resolve-load-path 5)))
+        \\       (type-error-p (lambda () (cl::%resolve-load-path 5 nil)))
         \\       (program-error-p (lambda () (cl::%resolve-load-path)))
-        \\       (type-error-p (lambda () (cl::%compile-file "x" 5)))
+        \\       (type-error-p (lambda () (cl::%compile-file "x" 5 nil)))
         \\       (program-error-p (lambda () (cl::%compile-file "x")))))
     )).equalsRaw(value.T));
 }
@@ -852,22 +852,22 @@ test "the load natives check their arguments" {
 test "load-file signals a file error for a missing file" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
-    try testing.expect((try fx.evalStr("(handler-case (cl::%load-file \"no-such-file.lisp\" nil) (file-error () t))")).equalsRaw(value.T));
+    try testing.expect((try fx.evalStr("(handler-case (cl::%load-file \"no-such-file.lisp\" nil nil) (file-error () t))")).equalsRaw(value.T));
 }
 
 test "resolve-load-path is nil for a missing file" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
-    try testing.expect((try fx.evalStr("(cl::%resolve-load-path \"no-such-file.lisp\")")).equalsRaw(value.NIL));
+    try testing.expect((try fx.evalStr("(cl::%resolve-load-path \"no-such-file.lisp\" nil)")).equalsRaw(value.NIL));
 }
 
 test "the load natives fail without io" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
     fx.ev.io = null;
-    try testing.expectError(Error.FileError, fx.evalStr("(cl::%load-file \"x.lisp\" nil)"));
-    try testing.expectError(Error.FileError, fx.evalStr("(cl::%resolve-load-path \"x.lisp\")"));
-    try testing.expectError(Error.FileError, fx.evalStr("(cl::%compile-file \"x.lisp\" \"x.zfasl\")"));
+    try testing.expectError(Error.FileError, fx.evalStr("(cl::%load-file \"x.lisp\" nil nil)"));
+    try testing.expectError(Error.FileError, fx.evalStr("(cl::%resolve-load-path \"x.lisp\" nil)"));
+    try testing.expectError(Error.FileError, fx.evalStr("(cl::%compile-file \"x.lisp\" \"x.zfasl\" nil)"));
 }
 
 test "load defines functions in the null lexical environment" {
@@ -920,4 +920,59 @@ test "a literal hash table in a compiled file loads with its test and entries" {
         \\     (eql (gethash "bolts" *stock*) 40)
         \\     (hash-table-p (gethash "nuts" *stock*)))
     )).equalsRaw(value.T));
+}
+
+/// A source file in Latin-1: `é` is one byte, and the bytes `Ã©` would
+/// read as the one character `é` if the file were taken as UTF-8.
+const latin1_source = "(setq latin-marker \"\xe9\xc3\xa9\")\n";
+
+const latin1_marker_check = "(equal (map 'list #'char-code latin-marker) '(233 195 169))";
+
+test "load reads a source file in the external format it is given" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "latin.lisp", latin1_source);
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(progn (load \"{s}\" :external-format :latin-1) " ++ latin1_marker_check ++ ")", .{path});
+    defer testing.allocator.free(form);
+    try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
+}
+
+test "compile-file reads a source file in the external format it is given" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "latin-compiled.lisp", latin1_source);
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(progn (load (compile-file \"{s}\" :external-format :latin-1)) " ++ latin1_marker_check ++ ")", .{path});
+    defer testing.allocator.free(form);
+    try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
+}
+
+test "load of a name without a type compiles its source in the external format it is given" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "latin-untyped.lisp", latin1_source);
+    defer testing.allocator.free(path);
+    const name = path[0 .. path.len - ".lisp".len];
+    const form = try std.fmt.allocPrint(testing.allocator, "(progn (load \"{s}\" :external-format :latin-1) " ++ latin1_marker_check ++ ")", .{name});
+    defer testing.allocator.free(form);
+    try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
+}
+
+test "load signals a type error for an external format it does not know" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "unknown-format.lisp", latin1_source);
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(handler-case (load \"{s}\" :external-format :ebcdic) (type-error () t))", .{path});
+    defer testing.allocator.free(form);
+    try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
 }

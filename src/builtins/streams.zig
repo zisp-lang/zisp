@@ -451,7 +451,7 @@ fn elementOf(ev: *Evaluator, v: Value) Error!Element {
     return ev.typeMismatch(v, "TYPE-SPECIFIER");
 }
 
-fn formatOf(ev: *Evaluator, v: Value) Error!heap.ExternalFormat {
+pub fn formatOf(ev: *Evaluator, v: Value) Error!heap.ExternalFormat {
     if (try keywordIs(ev, v, "UTF-8") or try keywordIs(ev, v, "DEFAULT")) return .utf8;
     if (try keywordIs(ev, v, "LATIN-1")) return .latin1;
     var held = ev.heap.protect();

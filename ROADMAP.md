@@ -357,7 +357,7 @@ Fill out the type system so real CL programs can load.
   - [x] 4.6.3. `alpha-char-p`, `alphanumericp`, `digit-char-p`, `upper-case-p`, `lower-case-p`
   - [x] 4.6.4. Full Unicode case mapping. Acceptance: 50 cases in `tests/lisp/unicode-cases.lisp` pass, MUST include: Turkish locale i/I/ı/İ pair behavior, German ß ↔ SS round-trip, Greek final sigma context (ς in word-final, σ elsewhere), ligatures (ﬃ → FFI), combining marks (composed vs decomposed equivalence), surrogate pair edge cases at the BMP boundary, and at least 5 cases from `SpecialCasing.txt` that Zig's stdlib doesn't handle (forces manual port of those rows). NOT bail-able to "ASCII + BMP" — the Turkish and ligature cases are required
   - [x] 4.6.5. Every Unicode character has its Unicode name for `char-name` and `name-char`, with spaces written as underscores, so `#\GREEK_SMALL_LETTER_LAMDA` reads. Acceptance: `(char-name (code-char 955))` returns `"GREEK_SMALL_LETTER_LAMDA"`, `name-char` of that name returns the character, and for every assigned code point `name-char` of its `char-name` returns it
-- [ ] 4.7. Pathnames and streams
+- [x] 4.7. Pathnames and streams
   - [x] 4.7.1. `pathname` type with all six components (host/device/directory/name/type/version). Physical pathnames only at this phase — logical pathnames explicitly stubbed with a `feature-not-implemented` error and tracked as 4.7.9 below. NOT bail-able to "skip version" — the version component (`:newest`, `:wild`, integer) must round-trip through `make-pathname`/`pathname-version`
   - [x] 4.7.2. `make-pathname`, `merge-pathnames`, `namestring`, `parse-namestring`. `merge-pathnames` follows the "missing component" rules from CLHS 19.2.2.4 exactly. Acceptance: `vendor/ansi-test/pathnames/` pass rate ≥ 85% on the non-logical-pathname subset; specifically, all 18 `merge-pathnames*.lsp` test cases pass
   - [x] 4.7.3. Stream protocol: input, output, bidirectional, character vs binary
@@ -372,7 +372,7 @@ Fill out the type system so real CL programs can load.
   - [x] 4.7.7. String streams: `with-input-from-string`, `with-output-to-string`
   - [x] 4.7.8. `*standard-input*`, `*standard-output*`, `*error-output*`, `*query-io*`, `*terminal-io*`
   - [x] 4.7.9. Logical pathnames. `logical-pathname-translations`, `translate-logical-pathname`, `load-logical-pathname-translations`. Acceptance: `vendor/ansi-test/pathnames/logical*.lsp` pass rate ≥ 80%. MUST land in Phase 4 — Phase 4 is incomplete until 4.7.9 is checked. NOT bail-able to "rarely used, defer to Phase 10"
-  - [ ] 4.7.10. `load` and `compile-file` read a source file in the `:external-format` they are given, as `open` does, instead of ignoring it. Acceptance: a Latin-1 source file holding a string with `é` loads and compiles with `:external-format :latin-1`, and the string has the character `é`
+  - [x] 4.7.10. `load` and `compile-file` read a source file in the `:external-format` they are given, as `open` does, instead of ignoring it. Acceptance: a Latin-1 source file holding a string with `é` loads and compiles with `:external-format :latin-1`, and the string has the character `é`
 - [x] 4.8. Packages
   - [x] 4.8.1. `package` type
   - [x] 4.8.2. Standard packages: `COMMON-LISP` (`CL`), `COMMON-LISP-USER` (`CL-USER`), `KEYWORD`

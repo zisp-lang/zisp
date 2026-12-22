@@ -170,7 +170,7 @@ which names no directory to list."
 
 (defun compile-file (input-file &key output-file (verbose *compile-verbose*)
                                      (print *compile-print*) external-format)
-  (declare (ignore print external-format))
+  (declare (ignore print))
   (let* ((pathname (merge-pathnames input-file))
          (truename (truename pathname))
          (output (translate-logical-pathname
@@ -188,7 +188,7 @@ which names no directory to list."
             (*package* *package*)
             (*compile-file-pathname* pathname)
             (*compile-file-truename* truename))
-        (%compile-file (namestring truename) (namestring output))))
+        (%compile-file (namestring truename) (namestring output) external-format)))
     (values (truename output) warnings-p failure-p)))
 
 (defun %load-stream (stream print)
@@ -203,7 +203,6 @@ which names no directory to list."
 
 (defun load (filespec &key (verbose *load-verbose*) (print *load-print*)
                            (if-does-not-exist t) external-format)
-  (declare (ignore external-format))
   (let ((*readtable* *readtable*)
         (*package* *package*))
     (if (and (streamp filespec) (not (typep filespec 'file-stream)))
@@ -213,13 +212,14 @@ which names no directory to list."
           (%load-stream filespec print))
         (let* ((pathname (merge-pathnames filespec))
                (file (%resolve-load-path
-                      (namestring (translate-logical-pathname pathname)))))
+                      (namestring (translate-logical-pathname pathname))
+                      external-format)))
           (cond (file
                  (when verbose
                    (format t "~&; Loading ~A~%" file))
                  (let ((*load-pathname* pathname)
                        (*load-truename* (truename file)))
-                   (%load-file file print)))
+                   (%load-file file print external-format)))
                 (if-does-not-exist
                  (error 'file-error :pathname pathname))
                 (t nil))))))
