@@ -70,6 +70,7 @@ pub const Emitter = struct {
     labels: std.ArrayListUnmanaged(?u32) = .empty,
     fixups: std.ArrayListUnmanaged(Fixup) = .empty,
     slot_names: std.ArrayListUnmanaged(Value) = .empty,
+    function_slots: std.ArrayListUnmanaged(u32) = .empty,
     scopes: std.ArrayListUnmanaged(Scope) = .empty,
     depth: u32 = 0,
     max_depth: u32 = 0,
@@ -708,6 +709,7 @@ pub const Emitter = struct {
                 _ = try self.bindTop(.{ .lexical = vars[i] });
             }
         }
+        for (vars) |v| try self.function_slots.append(self.arena, v.slot);
         try self.compile(body, ctx);
     }
 
@@ -1130,6 +1132,7 @@ pub const Emitter = struct {
             .locals = @as(u32, @intCast(self.slot_names.items.len)) - positional,
             .max_stack = self.max_depth + 2,
             .slot_names = try allocator.dupe(Value, self.slot_names.items),
+            .function_slots = try allocator.dupe(u32, self.function_slots.items),
             .caches = caches,
             .check_args = l.policy.safety >= 1,
             .positions = try allocator.dupe(bytecode.Position, self.positions.items),

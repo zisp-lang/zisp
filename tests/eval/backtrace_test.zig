@@ -61,3 +61,8 @@ test "a backtrace lists the calls tail calls replaced, eight at most for one cal
     const checked = try runCorpus("backtrace-tail-calls.lisp", @embedFile("../lisp/backtrace-tail-calls.lisp"));
     try testing.expectEqual(@as(u32, 6), checked);
 }
+
+test "the variables of the call that signaled, outermost binding first" {
+    const checked = try runCorpus("frame-locals.lisp", @embedFile("../lisp/frame-locals.lisp"));
+    try testing.expectEqual(@as(u32, 17), checked);
+}

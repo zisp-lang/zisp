@@ -5,8 +5,11 @@ const std = @import("std");
 const value = @import("../runtime/value.zig");
 const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
+const stack_mod = @import("../runtime/stack.zig");
 const function = @import("../eval/function.zig");
 const eval_mod = @import("../eval/eval.zig");
+const env_mod = @import("../eval/env.zig");
+const bytecode = @import("../compiler/bytecode.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -24,6 +27,7 @@ pub fn registerFrames(ev: *Evaluator) !void {
     _ = try ev.defineNative("%FRAME-FORM", &frameFormFn);
     _ = try ev.defineNative("%FRAME-POSITION", &framePositionFn);
     _ = try ev.defineNative("%FRAME-TAIL-CALLERS", &frameTailCallersFn);
+    _ = try ev.defineNative("%FRAME-LOCALS", &frameLocalsFn);
     function.asFunction(try ev.defineNative("%FRAME-EVAL", &frameEvalFn)).preserves_values = true;
     _ = try ev.defineNative("%KEEP-CALLER-FRAME", &keepCallerFrameFn);
     _ = try ev.defineNative("%DEFINE-SYMBOL-MACRO", &defineSymbolMacroFn);
@@ -115,7 +119,7 @@ fn positionOf(ev: *Evaluator, form: Value) Error!Value {
 }
 
 /// `(%frame-tail-callers index)`: the calls the frame's tail calls
-/// replaced, newest first, each as `(name position arguments)`.
+/// replaced, newest first, each as `(name position arguments form)`.
 fn frameTailCallersFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
@@ -133,6 +137,7 @@ fn frameTailCallersFn(p: *anyopaque, args: []const Value) Error!Value {
         try held.push(if (function.asFunction(caller.function).name) |name| try ev.heap.allocString(name) else value.NIL);
         try held.push(try positionOf(ev, caller.form));
         try held.push(try ev.heap.list(ev.tail_arguments.items[caller.args_start .. caller.args_start + caller.args_len]));
+        try held.push(if (caller.form.isCons()) caller.form else value.NIL);
         const described = try ev.heap.list(held.items()[entry..]);
         while (held.items().len > entry) _ = held.pop();
         try held.push(described);
@@ -140,15 +145,122 @@ fn frameTailCallersFn(p: *anyopaque, args: []const Value) Error!Value {
     return ev.heap.list(held.items());
 }
 
-/// `(%frame-eval index form)` evaluates `form` in the lexical environment
-/// the frame's call was made in.
+/// The variables of the function running in frame `index`: a compiled
+/// function's named slots, or the lexical environment an interpreted one
+/// made its innermost call in.
+const Scope = union(enum) {
+    chains: struct { values: ?*env_mod.Frame, functions: ?*env_mod.Frame },
+    compiled: struct { code: *const bytecode.Code, slots: []const Value },
+};
+
+fn scopeOf(ev: *Evaluator, index: Value) Error!Scope {
+    const frame = try frameAt(ev, index);
+    const position = ev.call_frames.items.len - 1 - @as(usize, @intCast(index.toFixnum()));
+    if (function.asFunction(frame.function).kind == .compiled) {
+        for (ev.vm.?.frames.items) |running| {
+            if (running.call_frame != position) continue;
+            const slot_count = running.code.slot_names.len;
+            return .{ .compiled = .{ .code = running.code, .slots = ev.vm.?.stack[running.base .. running.base + slot_count] } };
+        }
+    }
+    if (position + 1 == ev.call_frames.items.len) return .{ .chains = .{ .values = ev.env.top_value, .functions = ev.env.top_function } };
+    const mark = ev.call_frames.items[position + 1].chain_mark;
+    return .{ .chains = .{ .values = ev.env.saved_chains.items[mark], .functions = ev.env.saved_chains.items[mark + 1] } };
+}
+
+/// The value of the variable in `slot`, which compiled code keeps in a
+/// cell when a closure captures and assigns it.
+fn slotValue(code: *const bytecode.Code, slots: []const Value, slot: usize) Value {
+    return if (slots[slot].isCons() and holdsCell(code, slot)) heap.car(slots[slot]) else slots[slot];
+}
+
+fn holdsFunction(code: *const bytecode.Code, slot: usize) bool {
+    return std.mem.indexOfScalar(u32, code.function_slots, @intCast(slot)) != null;
+}
+
+fn holdsCell(code: *const bytecode.Code, slot: usize) bool {
+    var pc: usize = 0;
+    while (pc < code.words.len) {
+        const op: bytecode.Op = @fromBackingInt(@intCast(@as(u8, @truncate(code.words[pc]))));
+        if (op == .make_cell and code.words[pc] >> 8 == slot) return true;
+        pc += 1 + op.extraWords();
+    }
+    return false;
+}
+
+/// `(%frame-locals index)`: the variables of the function running in
+/// frame `index`, outermost binding first, as `(symbol . value)` pairs. A
+/// name bound again further in is listed once, with the inner value. A
+/// special variable shows its current value.
+fn frameLocalsFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 1) return Error.WrongArgCount;
+    var held = ev.heap.protect();
+    defer held.close();
+    switch (try scopeOf(ev, args[0])) {
+        .compiled => |compiled| for (compiled.code.slot_names, 0..) |sym, slot| {
+            if (sym.raw == 0 or holdsFunction(compiled.code, slot)) continue;
+            try addLocal(ev, &held, sym, slotValue(compiled.code, compiled.slots, slot));
+        },
+        .chains => |chains| {
+            var scopes: std.ArrayList(*env_mod.Frame) = .empty;
+            defer scopes.deinit(ev.allocator);
+            var chain = chains.values;
+            while (chain) |bindings| : (chain = bindings.parent) try scopes.append(ev.allocator, bindings);
+            var outward = scopes.items.len;
+            while (outward > 0) {
+                outward -= 1;
+                const bindings = scopes.items[outward];
+                if (bindings.map) |map| {
+                    var entries = map.iterator();
+                    while (entries.next()) |entry| try addLocal(ev, &held, .{ .raw = entry.key_ptr.* }, entry.value_ptr.*);
+                } else {
+                    for (bindings.symbols.items, bindings.values.items) |sym, val| try addLocal(ev, &held, sym, val);
+                }
+            }
+        },
+    }
+    return ev.heap.list(held.items());
+}
+
+fn addLocal(ev: *Evaluator, held: *stack_mod.Region, sym: Value, binding: Value) Error!void {
+    if (ev.symbolMacroExpansion(binding) != null) return;
+    const current = if (binding.equalsRaw(value.SPECIAL_DYNAMIC)) symbol_mod.symbol(sym).value_cell else binding;
+    if (current.equalsRaw(value.SPECIAL_UNBOUND)) return;
+    for (held.items()) |pair| {
+        if (heap.car(pair).equalsRaw(sym)) return heap.setCdr(ev.heap, pair, current);
+    }
+    try held.push(try ev.heap.allocCons(sym, current));
+}
+
+/// `(%frame-eval index form)` evaluates `form` with the variables of
+/// the function running in frame `index` in scope. A compiled function's
+/// variables are copies, so assigning one changes only the copy.
 fn frameEvalFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 2) return Error.WrongArgCount;
-    const frame = try frameAt(ev, args[0]);
+    const scope = try scopeOf(ev, args[0]);
     const mark = try ev.env.saveChains();
     defer ev.env.restoreChains(mark);
-    ev.env.top_value = ev.env.saved_chains.items[frame.chain_mark];
-    ev.env.top_function = ev.env.saved_chains.items[frame.chain_mark + 1];
-    return ev.eval(args[1]);
+    switch (scope) {
+        .chains => |chains| {
+            ev.env.top_value = chains.values;
+            ev.env.top_function = chains.functions;
+            return ev.eval(args[1]);
+        },
+        .compiled => |compiled| {
+            ev.env.top_value = null;
+            ev.env.top_function = null;
+            const variables = try ev.env.pushValueFrame();
+            defer ev.env.popValueFrame();
+            const functions = try ev.env.pushFunctionFrame();
+            defer ev.env.popFunctionFrame();
+            for (compiled.code.slot_names, 0..) |sym, slot| {
+                if (sym.raw == 0) continue;
+                const bindings = if (holdsFunction(compiled.code, slot)) functions else variables;
+                try bindings.bind(ev.env.frameAllocator(), sym, slotValue(compiled.code, compiled.slots, slot));
+            }
+            return ev.eval(args[1]);
+        },
+    }
 }

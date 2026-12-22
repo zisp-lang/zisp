@@ -1220,6 +1220,7 @@ pub const Evaluator = struct {
             // Natives are single-valued unless flagged; multiple-value
             // producers are special forms or pass-through natives.
             .native => {
+                defer self.call_form = .{ .raw = 0 };
                 const result = f.payload.native(@ptrCast(self), args) catch |failure|
                     return self.noteCallFailure(failure, fn_v, args, null);
                 if (f.preserves_values) return result;

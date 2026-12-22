@@ -610,7 +610,8 @@ debugger when the REPL is reading from a person. Where the debugger
 returns, the condition unwinds to whatever catches it."
   (let ((hook *debugger-hook*))
     (when hook
-      (let ((*debugger-hook* nil))
+      (let ((*debugger-hook* nil)
+            (*%running-handler* t))
         (funcall hook condition hook))))
   (when *%interactive-debugger*
     (%default-debugger condition))

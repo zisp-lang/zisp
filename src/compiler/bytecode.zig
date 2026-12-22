@@ -258,6 +258,8 @@ pub const Code = struct {
     /// The symbol each slot was bound for, or 0 for a slot the compiler
     /// made for itself.
     slot_names: []const Value,
+    /// The slots that hold a function `flet` or `labels` bound.
+    function_slots: []const u32 = &.{},
     /// One cache for each `call` and `call_global`, numbered by the
     /// instruction's last operand.
     caches: []CallCache,

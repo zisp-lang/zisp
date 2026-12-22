@@ -732,6 +732,25 @@ fn expectTrueWithFile(data: []const u8, comptime form: []const u8) !void {
     try testing.expect((try fx.evalStr(source)).equalsRaw(value.T));
 }
 
+test "a function a fasl defines keeps which of its slots hold local functions" {
+    try expectTrueWithFile(
+        \\(defun fasl-counter (n)
+        \\  (let ((count n)) (flet ((bump () (setq count (+ count 1)))) (bump) (car count))))
+    ,
+        \\(progn
+        \\  (load (compile-file "{s}"))
+        \\  (equal (block captured
+        \\           (let ((*debugger-hook*
+        \\                   (lambda (condition hook)
+        \\                     (declare (ignore condition hook))
+        \\                     (let ((index (- (cl::%frame-count) 1 (fifth (first (cl::%backtrace-entries 1))))))
+        \\                       (return-from captured
+        \\                         (list (cl::%frame-locals index) (cl::%frame-eval index '(bump))))))))
+        \\             (fasl-counter 7)))
+        \\         '(((n . 7) (count . 8)) 9)))
+    );
+}
+
 test "compile-file returns the fasl truename and no warnings or failure" {
     try expectTrueWithFile("(defun clean () 1)",
         \\(multiple-value-bind (fasl warnings-p failure-p) (compile-file "{s}")

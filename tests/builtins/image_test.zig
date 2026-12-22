@@ -74,6 +74,9 @@ const session =
     \\(let ((count 0)) (defun image-test-count () (incf count)))
     \\(image-test-count)
     \\(compile 'image-test-fn)
+    \\(defun image-test-counter (n)
+    \\  (let ((count n)) (flet ((bump () (setq count (+ count 1)))) (bump) (car count))))
+    \\(compile 'image-test-counter)
 ;
 
 fn saveSession(path: []const u8) !void {
@@ -109,6 +112,17 @@ test "an image of a session starts a session where its definitions work" {
     )).equalsRaw(value.T));
     try testing.expectEqual(@as(i64, 2), (try fx.evalStr("(image-test-count)")).toFixnum());
     try testing.expect((try fx.evalStr("(equal (loop for i below 3 collect (* i i)) '(0 1 4))")).equalsRaw(value.T));
+    try testing.expect((try fx.evalStr(
+        \\(equal (block captured
+        \\         (let ((*debugger-hook*
+        \\                 (lambda (condition hook)
+        \\                   (declare (ignore condition hook))
+        \\                   (let ((index (- (cl::%frame-count) 1 (fifth (first (cl::%backtrace-entries 1))))))
+        \\                     (return-from captured
+        \\                       (list (cl::%frame-locals index) (cl::%frame-eval index '(bump))))))))
+        \\           (image-test-counter 7)))
+        \\       '(((n . 7) (count . 8)) 9))
+    )).equalsRaw(value.T));
 }
 
 test "an image keeps the logical pathname hosts of its session" {

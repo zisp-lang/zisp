@@ -233,7 +233,7 @@ pub const Writer = struct {
         try self.int(u32, @intCast(code.slot_names.len));
         try self.int(u32, @intCast(code.positions.len));
         try self.int(u32, if (code.source_file) |file| self.names.get(file).? else NONE);
-        try self.int(u32, 0);
+        try self.int(u32, @intCast(code.function_slots.len));
         for (code.words) |w| try self.int(u32, w);
         for (code.constants) |c| try self.int(u32, self.indexOf(c));
         for (code.jump_tables) |table| {
@@ -246,6 +246,7 @@ pub const Writer = struct {
             try self.int(u32, pos.line);
             try self.int(u32, pos.column);
         }
+        for (code.function_slots) |slot| try self.int(u32, slot);
         try self.endSection(at);
     }
 
@@ -512,7 +513,7 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
     const slot_count = try r.int(u32);
     const position_count = try r.int(u32);
     const file = try r.int(u32);
-    _ = try r.int(u32);
+    const function_slot_count = try r.int(u32);
     const words = try keep.alloc(u32, word_count);
     for (words) |*w| w.* = try r.int(u32);
     const constant_indices = try scratch.alloc(u32, constant_count);
@@ -528,6 +529,8 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
     for (slot_indices) |*i| i.* = try r.int(u32);
     const positions = try keep.alloc(bytecode.Position, position_count);
     for (positions) |*pos| pos.* = .{ .pc = try r.int(u32), .line = try r.int(u32), .column = try r.int(u32) };
+    const function_slots = try keep.alloc(u32, function_slot_count);
+    for (function_slots) |*slot| slot.* = try r.int(u32);
 
     const constants = try keep.alloc(Value, constant_count);
     @memset(constants, value.NIL);
@@ -549,6 +552,7 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
         .locals = locals,
         .max_stack = max_stack,
         .slot_names = slot_names,
+        .function_slots = function_slots,
         .caches = caches,
     };
     return .{ .code = code, .constants = constant_indices, .slot_names = slot_indices, .slot_values = slot_names, .name = name, .file = file };

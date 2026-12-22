@@ -25,7 +25,7 @@ const Frame = env_mod.Frame;
 const Code = bytecode.Code;
 
 pub const MAGIC = "ZISPIMG\x00";
-pub const MAJOR: u16 = 3;
+pub const MAJOR: u16 = 4;
 pub const MINOR: u16 = 0;
 const NONE: u32 = 0xFFFFFFFF;
 
@@ -475,6 +475,8 @@ const Writer = struct {
             try self.int(u32, pos.line);
             try self.int(u32, pos.column);
         }
+        try self.int(u32, @intCast(code.function_slots.len));
+        for (code.function_slots) |slot| try self.int(u32, slot);
         try self.text(code.source_file orelse "");
         try self.endSection(at);
     }
@@ -749,6 +751,8 @@ fn readCode(l: *Loader) Error!*Code {
     @memset(slot_names, .{ .raw = 0 });
     const positions = try keep.alloc(bytecode.Position, try l.r.int(u32));
     for (positions) |*pos| pos.* = .{ .pc = try l.r.int(u32), .line = try l.r.int(u32), .column = try l.r.int(u32) };
+    const function_slots = try keep.alloc(u32, try l.r.int(u32));
+    for (function_slots) |*slot| slot.* = try l.r.int(u32);
     const file = try l.r.text();
     const caches = try keep.alloc(bytecode.CallCache, counts[4]);
     @memset(caches, .{});
@@ -765,6 +769,7 @@ fn readCode(l: *Loader) Error!*Code {
         .locals = counts[2],
         .max_stack = counts[3],
         .slot_names = slot_names,
+        .function_slots = function_slots,
         .caches = caches,
         .positions = positions,
         .source_file = if (file.len > 0) try keep.dupe(u8, file) else null,

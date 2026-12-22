@@ -1,0 +1,46 @@
+* ;; Debugger entered on TYPE-ERROR:
+;;   10 is not of type LIST.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> ;; Commands:
+;;   :help        List these commands.
+;;   :backtrace   Print the calls in progress, innermost first. :b for short.
+;;   :frame N     Select call N of the backtrace.
+;;   :locals      Print the variables of the selected call.
+;;   :source      Print the form that made the selected call.
+;;   :abort       Invoke the abort restart.
+;;   :continue    Invoke the continue restart.
+;;   :r NAME      Invoke the restart named NAME.
+;;   N            Invoke the restart numbered N.
+;; Any other form is evaluated with the selected call's variables in scope.
+Debug> ;;   0: (COMMANDS-INNER 10) at tests/lisp/debugger-commands-definitions.lisp:5:10
+;;   1: (COMMANDS-OUTER 5) at tests/lisp/debugger-commands-definitions.lisp:7:3
+;;   2: (COMMANDS-MIDDLE 5) at tests/lisp/debugger-commands-definitions.lisp:9:3
+;;   3: (COMMANDS-START) at tests/lisp/debugger-commands-definitions.lisp:11:1
+;;   4: (LOAD "tests/lisp/debugger-commands-definitions.lisp")
+;;   5: (%EVAL-WITH-ABORT (LOAD "tests/lisp/debugger-commands-definitions.lisp"))
+Debug> ;;   X = 10
+Debug> ;; (COMMANDS-INNER DOUBLED)
+Debug> ;;   1: (COMMANDS-OUTER 5) at tests/lisp/debugger-commands-definitions.lisp:7:3
+Debug> ;;   N = 5
+;;   DOUBLED = 10
+Debug> ;; (COMMANDS-OUTER N)
+Debug> 10
+Debug> ;;   2: (COMMANDS-MIDDLE 5) at tests/lisp/debugger-commands-definitions.lisp:9:3
+Debug> ;; The variables of a call a tail call replaced are not kept.
+Debug> ;; (COMMANDS-MIDDLE 5)
+Debug> ;;   3: (COMMANDS-START) at tests/lisp/debugger-commands-definitions.lisp:11:1
+Debug> ;; No variables.
+Debug> ;;   5: (%EVAL-WITH-ABORT (LOAD "tests/lisp/debugger-commands-definitions.lisp"))
+Debug> ;; No source form was recorded.
+Debug> ;; No call numbered 9.
+Debug> ;; No restart named CONTINUE.
+Debug> ;; Aborted.
+* COMMANDS-CHECKED
+* ;; Debugger entered on SIMPLE-ERROR:
+;;   Check of 3 failed.
+;; Restarts:
+;;   0: [CONTINUE] Use 3 anyway.
+;;   1: [ABORT] Return to the top level.
+Debug> 3
+* 

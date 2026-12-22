@@ -2,12 +2,11 @@
 ;;; `*debugger-hook*` and the REPL is reading from a person, and `break`.
 ;;;
 ;;; The debugger reads from `*debug-io*`, which in the REPL reads on from
-;;; where the REPL's own input has got to. An integer invokes the restart
-;;; listed under it, `:r NAME` or a keyword such as `:abort` the innermost
-;;; restart of that name, `:b` prints the backtrace, and any other
-;;; form is evaluated in the lexical environment the condition was
-;;; signaled in, with its values printed. The end of the input, or input
-;;; that does not read, leaves through the innermost `abort` restart.
+;;; where the REPL's own input has got to. `:help` lists the commands it
+;;; takes. Any other form is evaluated in the lexical environment of the
+;;; selected call, at first the one the condition was signaled in, with
+;;; its values printed. The end of the input, or input that does not
+;;; read, leaves through the innermost `abort` restart.
 
 (in-package "COMMON-LISP")
 
@@ -17,28 +16,43 @@
 ;; does not enter a second one for it once it unwinds to the top level.
 (defvar *%debugged-condition* nil)
 
-;; The functions between the frame that signaled and the debugger. The
-;; debugger evaluates forms where the outermost of them was called.
+;; The functions between the frame that signaled and the debugger, which
+;; a backtrace taken while a condition is being handled leaves out.
 (defparameter *%condition-system-functions*
   '("%DEFAULT-DEBUGGER" "INVOKE-DEBUGGER" "ERROR" "CERROR" "SIGNAL" "WARN"
     "BREAK" "%UNBOUND-VARIABLE" "%DEBUG-TOP-LEVEL-FAILURE" "%INTERACTIVE-INTERRUPT"))
-
-(defun %error-site-depth ()
-  "How far from the outermost frame the frame is whose call was made where
-the condition was signaled. Counting from the outermost keeps the answer
-good while the debugger calls further in."
-  (let ((site 1))
-    ;; Frame 0 is this function's own.
-    (loop for index from 1 below (%frame-count)
-          while (member (%frame-function-name index) *%condition-system-functions*
-                        :test #'equal)
-          do (setq site index))
-    (- (%frame-count) 1 site)))
 
 ;; The functions a condition is signaled through, the first of which a
 ;; backtrace taken while one is being handled starts past.
 (defparameter *%signaling-functions*
   '("ERROR" "CERROR" "SIGNAL" "WARN" "BREAK" "INVOKE-DEBUGGER"))
+
+;; The calls a backtrace lists, innermost first, each as `(name position
+;; arguments form depth)`. DEPTH counts from the outermost frame, so it
+;; stays good while the debugger calls further in, and is nil for a call
+;; a tail call replaced. The caller's OWN-FRAMES frames are skipped when
+;; no condition is being handled.
+(defun %backtrace-entries (own-frames)
+  (let* ((count (%frame-count))
+         (signaling (loop for index from own-frames below count
+                          when (member (%frame-function-name index) *%signaling-functions*
+                                       :test #'equal)
+                            return index))
+         (start (if signaling
+                    (or (loop for index from signaling below count
+                              unless (member (%frame-function-name index)
+                                             *%condition-system-functions* :test #'equal)
+                                return index)
+                        count)
+                    own-frames)))
+    (loop for index from start below count
+          collect (list (%frame-function-name index)
+                        (%frame-position index)
+                        (%frame-arguments index)
+                        (%frame-form index)
+                        (- count 1 index))
+          append (mapcar (lambda (caller) (append caller (list nil)))
+                         (%frame-tail-callers index)))))
 
 (defun ext::backtrace ()
   "The closure calls in progress, innermost first, each as `(name
@@ -49,32 +63,51 @@ replaced is listed after the call that replaced it, up to eight of them
 per call. Taken while a condition is
 being handled, from a debugger hook or the debugger, it starts at the
 call that signaled."
-  (let* ((count (%frame-count))
-         (signaling (loop for index from 1 below count
-                          when (member (%frame-function-name index) *%signaling-functions*
-                                       :test #'equal)
-                            return index))
-         (start (if signaling
-                    (or (loop for index from signaling below count
-                              unless (member (%frame-function-name index)
-                                             *%condition-system-functions* :test #'equal)
-                                return index)
-                        count)
-                    1)))
-    (loop for index from start below count
-          collect (list (%frame-function-name index)
-                        (%frame-position index)
-                        (%frame-arguments index))
-          append (%frame-tail-callers index))))
+  (mapcar (lambda (entry) (subseq entry 0 3)) (%backtrace-entries 2)))
 
-(defun %print-backtrace (stream)
+(defun %print-frame-line (index entry stream)
+  (format stream ";;   ~d: (~a~{ ~s~})" index (or (first entry) "LAMBDA") (third entry))
+  (when (second entry)
+    (format stream " at ~a:~d:~d" (enough-namestring (first (second entry))) (second (second entry))
+            (third (second entry))))
+  (terpri stream))
+
+(defun %print-backtrace (entries stream)
   (let ((index 0))
-    (dolist (frame (ext::backtrace))
-      (format stream ";;   ~d: (~a~{ ~s~})" index (or (car frame) "LAMBDA") (caddr frame))
-      (when (cadr frame)
-        (format stream " at ~a:~d:~d" (car (cadr frame)) (cadr (cadr frame)) (caddr (cadr frame))))
-      (terpri stream)
+    (dolist (entry entries)
+      (%print-frame-line index entry stream)
       (setq index (1+ index)))))
+
+(defun %print-debugger-help (stream)
+  (format stream "~
+;; Commands:
+;;   :help        List these commands.
+;;   :backtrace   Print the calls in progress, innermost first. :b for short.
+;;   :frame N     Select call N of the backtrace.
+;;   :locals      Print the variables of the selected call.
+;;   :source      Print the form that made the selected call.
+;;   :abort       Invoke the abort restart.
+;;   :continue    Invoke the continue restart.
+;;   :r NAME      Invoke the restart named NAME.
+;;   N            Invoke the restart numbered N.
+;; Any other form is evaluated with the selected call's variables in scope.
+"))
+
+(defun %print-locals (entry stream)
+  (cond ((null (fifth entry))
+         (format stream ";; The variables of a call a tail call replaced are not kept.~%"))
+        (t
+         (let ((locals (%frame-locals (- (%frame-count) 1 (fifth entry)))))
+           (if locals
+               (dolist (local locals)
+                 (format stream ";;   ~s = ~s~%" (car local) (cdr local)))
+               (format stream ";; No variables.~%"))))))
+
+(defun %print-source (entry stream)
+  (cond ((fourth entry)
+         (format stream ";; ~s~%" (fourth entry)))
+        (t
+         (format stream ";; No source form was recorded.~%"))))
 
 (defun %print-debugger-banner (condition restarts stream)
   (format stream "~&;; Debugger entered on ~S:~%;;   ~A~%" (type-of condition) condition)
@@ -101,9 +134,9 @@ call that signaled."
            restarts))
 
 (defun %debugger-evaluate (form site-depth level stream)
-  "Evaluate FORM where the condition was signaled and print its values. A
-failure in it enters a debugger one level in, whose `abort` comes back
-here."
+  "Evaluate FORM with the variables of the call SITE-DEPTH frames in from
+the outermost in scope and print its values. A failure in it enters a debugger one level in, whose
+`abort` comes back here."
   (restart-case
       (dolist (result (multiple-value-list
                        (%frame-eval (- (%frame-count) 1 site-depth) form)))
@@ -117,7 +150,9 @@ here."
   (let* ((*%debug-level* (1+ *%debug-level*))
          (level *%debug-level*)
          (stream *debug-io*)
-         (site-depth (%error-site-depth))
+         (frames (%backtrace-entries 1))
+         (selected (first frames))
+         (site-depth (fifth selected))
          (restarts (compute-restarts condition))
          (end (list :end)))
     (%print-debugger-banner condition restarts stream)
@@ -137,8 +172,23 @@ here."
                (if (and (>= input 0) (< input (length restarts)))
                    (invoke-restart-interactively (nth input restarts))
                    (format stream ";; No restart numbered ~d.~%" input)))
-              ((eq input :b)
-               (%print-backtrace stream))
+              ((eq input :help)
+               (%print-debugger-help stream))
+              ((member input '(:b :backtrace))
+               (%print-backtrace frames stream))
+              ((eq input :frame)
+               (let ((index (read stream nil end)))
+                 (if (and (integerp index) (>= index 0) (< index (length frames)))
+                     (progn
+                       (setq selected (nth index frames))
+                       (when (fifth selected)
+                         (setq site-depth (fifth selected)))
+                       (%print-frame-line index selected stream))
+                     (format stream ";; No call numbered ~a.~%" index))))
+              ((eq input :locals)
+               (%print-locals selected stream))
+              ((eq input :source)
+               (%print-source selected stream))
               ((eq input :r)
                (let* ((name (read stream nil end))
                       (restart (and (symbolp name) (%restart-named name restarts))))
@@ -147,6 +197,8 @@ here."
                      (format stream ";; No restart named ~a.~%" name))))
               ((and (keywordp input) (%restart-named input restarts))
                (invoke-restart-interactively (%restart-named input restarts)))
+              ((member input '(:abort :continue))
+               (format stream ";; No restart named ~a.~%" input))
               (t (%debugger-evaluate input site-depth level stream)))))))
 
 (defun %failure-report (caught)
