@@ -63,3 +63,27 @@ test "the end of console input leaves nested debuggers and ends the REPL" {
     try repl.run("");
     try testing.expectEqualStrings(@embedFile("../lisp/debugger-console-end.expected"), aw.written());
 }
+
+test "SIGINT raised while a form runs enters the debugger, and continue resumes the form" {
+    const previous = zisp.interrupt.catchInterruptSignal();
+    defer zisp.interrupt.restoreInterruptSignal(previous);
+    try expectSession(@embedFile("../lisp/debugger-interrupt.lisp"), @embedFile("../lisp/debugger-interrupt.expected"));
+}
+
+test "SIGINT raised in a compiled loop enters the debugger at the loop's next pass" {
+    const previous = zisp.interrupt.catchInterruptSignal();
+    defer zisp.interrupt.restoreInterruptSignal(previous);
+    try expectSession(@embedFile("../lisp/debugger-interrupt-compiled.lisp"), @embedFile("../lisp/debugger-interrupt-compiled.expected"));
+}
+
+test "an interrupt that arrives while the REPL waits for a line is dropped" {
+    var aw = std.Io.Writer.Allocating.init(testing.allocator);
+    defer aw.deinit();
+    const repl = try zisp.repl.Repl.init(testing.allocator, &aw.writer, std.testing.io);
+    defer repl.deinit();
+    var console: std.Io.Reader = .fixed("(+ 1 2)\n");
+    repl.ev.console_source = &console;
+    zisp.interrupt.request();
+    try repl.run("");
+    try testing.expectEqualStrings("* 3\n* \n", aw.written());
+}

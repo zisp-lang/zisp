@@ -19,6 +19,7 @@ const symbol_mod = @import("../runtime/symbol.zig");
 const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const bytecode = @import("bytecode.zig");
+const interrupt = @import("../runtime/interrupt.zig");
 
 const build_options = @import("build_options");
 
@@ -1119,6 +1120,11 @@ pub const VM = struct {
 
     inline fn opJump(run: *Run, w: u32) Error!Flow {
         const a: u32 = w >> 8;
+        if (a < run.pc and interrupt.pending()) {
+            run.vm.frames.items[run.fi].pc = @intCast(run.pc);
+            run.vm.sp = run.sp;
+            try run.ev.takeInterrupt();
+        }
         run.pc = a;
         return .next;
     }

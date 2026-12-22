@@ -179,12 +179,12 @@ A tree-walking evaluator sufficient to run hand-written Lisp.
   - [x] 2.5.7. `not`, `and` (special form), `or` (special form), `when`, `unless`, `cond` (as macros once Phase 3 lands)
   - [x] 2.5.8. `funcall`, `apply`
   - [x] 2.5.9. `mapcar`, `mapc`, `mapcan` over lists, INCLUDING multi-list forms: `(mapcar #'+ '(1 2 3) '(10 20 30)) => (11 22 33)`; stops at shortest list. Sequence-generic `map`/`map-into` come at 4.2 once vectors exist
-- [ ] 2.6. REPL
+- [x] 2.6. REPL
   - [x] 2.6.1. Read–eval–print loop in `src/repl/`
   - [x] 2.6.2. `*`, `**`, `***` and `+`, `++`, `+++` history variables
   - [x] 2.6.3. Error → break loop with `:abort` and `:continue` options (full version Phase 6)
   - [x] 2.6.4. Line editing in the interactive REPL when input is a terminal: moving the cursor with the arrow keys, deleting and inserting within the line, and recalling earlier lines with up and down. Input that is not a terminal is read as it is now. Acceptance: a test drives the REPL through a pseudo-terminal, edits a line with the arrow keys, recalls the previous line, and gets the results of the edited forms
-  - [ ] 2.6.5. Ctrl-C interrupts the running form and enters the debugger with a restart that resumes it and one that returns to the top level, instead of ending the process. Acceptance: a test drives the REPL through a pseudo-terminal, starts `(loop)`, sends SIGINT, picks the top-level restart, and evaluates `(+ 1 2)` to get `3`
+  - [x] 2.6.5. Ctrl-C interrupts the running form and enters the debugger with a restart that resumes it and one that returns to the top level, instead of ending the process. Acceptance: a test drives the REPL through a pseudo-terminal, starts `(loop)`, sends SIGINT, picks the top-level restart, and evaluates `(+ 1 2)` to get `3`
 - [x] 2.7. Driver / CLI surface (Phase 2 expansion)
   - [x] 2.7.1. `--eval EXPR` / `-e` — read, eval, print, repeat for each occurrence
   - [x] 2.7.2. `--load FILE` / `-l` — load a Lisp file

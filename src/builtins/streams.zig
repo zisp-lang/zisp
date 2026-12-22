@@ -18,6 +18,7 @@ const pathnames = @import("pathnames.zig");
 const fs = @import("fs.zig");
 const bignum = @import("../runtime/bignum.zig");
 const readtables = @import("readtables.zig");
+const interrupt = @import("../runtime/interrupt.zig");
 const readtable = @import("../reader/readtable.zig");
 const log = @import("../runtime/log.zig");
 
@@ -844,7 +845,8 @@ fn expectOutput(s: *Stream) Error!void {
 
 /// Add the next line of the evaluator's console source to the console
 /// stream `s`. False when the source has no more, or there is no source.
-/// Text already read is dropped first.
+/// Text already read is dropped first, and so is a Ctrl-C typed while
+/// the line was.
 pub fn fillConsole(ev: *Evaluator, s: *Stream) Error!bool {
     const source = ev.console_source orelse return false;
     const line = source.takeDelimiterInclusive('\n') catch |e| switch (e) {
@@ -855,6 +857,7 @@ pub fn fillConsole(ev: *Evaluator, s: *Stream) Error!bool {
         },
         error.ReadFailed => return false,
     };
+    interrupt.discard();
     if (line.len == 0) return false;
     if (s.position >= s.input.len and s.pending == null) {
         ev.console_buffer.clearRetainingCapacity();

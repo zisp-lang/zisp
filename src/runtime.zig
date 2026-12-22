@@ -11,6 +11,7 @@ pub const gc = @import("runtime/gc.zig");
 pub const stack = @import("runtime/stack.zig");
 pub const mark = @import("runtime/mark.zig");
 pub const log = @import("runtime/log.zig");
+pub const interrupt = @import("runtime/interrupt.zig");
 pub const source_pos = @import("runtime/source_pos.zig");
 pub const read_all = @import("runtime/read_all.zig");
 pub const reader = @import("reader.zig");

@@ -170,6 +170,7 @@ fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
 }
 
 const line_editing = builtin.os.tag != .wasi;
+const interrupt_signal = builtin.os.tag != .wasi;
 const LineEditor = if (line_editing) zisp.line_editor.LineEditor else void;
 
 /// The REPL's console input: lines edited at the terminal when standard
@@ -194,6 +195,7 @@ fn consoleSource(
 }
 
 fn runInteractive(repl: *zisp.repl.Repl, out: *std.Io.Writer) !void {
+    if (comptime interrupt_signal) _ = zisp.interrupt.catchInterruptSignal();
     try repl.run("");
     try out.flush();
 }

@@ -21,7 +21,7 @@
 ;; debugger evaluates forms where the outermost of them was called.
 (defparameter *%condition-system-functions*
   '("%DEFAULT-DEBUGGER" "INVOKE-DEBUGGER" "ERROR" "CERROR" "SIGNAL" "WARN"
-    "BREAK" "%UNBOUND-VARIABLE" "%DEBUG-TOP-LEVEL-FAILURE"))
+    "BREAK" "%UNBOUND-VARIABLE" "%DEBUG-TOP-LEVEL-FAILURE" "%INTERACTIVE-INTERRUPT"))
 
 (defun %error-site-depth ()
   "How far from the outermost frame the frame is whose call was made where
@@ -173,6 +173,17 @@ condition, and return nil once the `continue` restart is invoked."
                                        :format-arguments format-arguments))))
   nil)
 
+(define-condition ext::interactive-interrupt (serious-condition) ()
+  (:report "Interactive interrupt."))
+
+(defun %interactive-interrupt ()
+  "Signal `interactive-interrupt` for a Ctrl-C, entering the debugger when
+no handler takes it, and return nil once the `continue` restart resumes
+the interrupted form."
+  (with-simple-restart (continue "Resume the interrupted form.")
+    (error 'ext::interactive-interrupt))
+  nil)
+
 ;; A call that signals keeps the frame that made it, so the place it was
 ;; signaled from stays in the backtrace even when the call is the last
 ;; thing a function does.
@@ -180,6 +191,6 @@ condition, and return nil once the `continue` restart is invoked."
   (%keep-caller-frame (symbol-function name)))
 
 (export '(break))
-(export 'ext::backtrace "EXTENSIONS")
+(export '(ext::backtrace ext::interactive-interrupt) "EXTENSIONS")
 
 (in-package "COMMON-LISP-USER")

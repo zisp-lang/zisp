@@ -1,0 +1,15 @@
+:DEFINED
+;; Debugger entered on INTERACTIVE-INTERRUPT:
+;;   Interactive interrupt.
+;; Restarts:
+;;   0: [CONTINUE] Resume the interrupted form.
+;;   1: [ABORT] Return to the top level.
+Debug> (:RESUMED 3)
+3
+INTERACTIVE-INTERRUPT
+;; Debugger entered on INTERACTIVE-INTERRUPT:
+;;   Interactive interrupt.
+;; Restarts:
+;;   0: [CONTINUE] Resume the interrupted form.
+;;   1: [ABORT] Return to the top level.
+Debug> :RESUMED

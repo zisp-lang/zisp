@@ -1,0 +1,20 @@
+*RAISE*
+*PASSES*
+;; Debugger entered on INTERACTIVE-INTERRUPT:
+;;   Interactive interrupt.
+;; Restarts:
+;;   0: [CONTINUE] Resume the interrupted form.
+;;   1: [ABORT] Return to the top level.
+Debug> ;; Debugger entered on INTERACTIVE-INTERRUPT:
+;;   Interactive interrupt.
+;; Restarts:
+;;   0: [CONTINUE] Resume the interrupted form.
+;;   1: [ABORT] Return to the top level.
+Debug> 2
+;; Debugger entered on INTERACTIVE-INTERRUPT:
+;;   Interactive interrupt.
+;; Restarts:
+;;   0: [CONTINUE] Resume the interrupted form.
+;;   1: [ABORT] Return to the top level.
+Debug> ;; Aborted.
+3

@@ -15,6 +15,7 @@ const compiler_mod = @import("../compiler/compiler.zig");
 const bytecode = @import("../compiler/bytecode.zig");
 const equality = @import("../runtime/equality.zig");
 const log = @import("../runtime/log.zig");
+const interrupt = @import("../runtime/interrupt.zig");
 
 const Value = value.Value;
 const Heap = heap_mod.Heap;
@@ -894,9 +895,22 @@ pub const Evaluator = struct {
         if (here < floor) return Error.StackExhausted;
     }
 
+    /// Run `%INTERACTIVE-INTERRUPT` for a waiting Ctrl-C. The values the
+    /// interrupted form had made are put back once it returns.
+    pub fn takeInterrupt(self: *Evaluator) Error!void {
+        if (!interrupt.take()) return;
+        const handler = self.env.lookupFunction(try self.interner.intern("%INTERACTIVE-INTERRUPT")) orelse return;
+        var held = self.heap.protect();
+        defer held.close();
+        for (self.values.items) |made| try held.push(made);
+        _ = try self.callFunction(handler, &.{});
+        _ = try self.setValues(held.items());
+    }
+
     fn evalForm(self: *Evaluator, form: Value) Error!Value {
         if (!self.collector_installed) self.installCollector();
         try self.checkStack();
+        if (interrupt.pending()) try self.takeInterrupt();
         // The form is held on the Lisp stack for as long as it is being
         // evaluated. A macro expansion or a quasiquote's output is fresh
         // structure that nothing else refers to.
