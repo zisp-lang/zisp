@@ -266,3 +266,36 @@ test "an allocation failure while collecting ops is propagated" {
     const args = [_][]const u8{ "--eval", "(+ 1 2)" };
     try testing.expectError(error.OutOfMemory, cli.parseArgs(failing.allocator(), &args));
 }
+
+test "--heap-size alone produces a run plan with the size in bytes" {
+    const args = [_][]const u8{ "--heap-size", "64MB" };
+    const action = try parse(&args);
+    defer action.run.deinit(testing.allocator);
+    try testing.expectEqual(@as(?usize, 64 * 1024 * 1024), action.run.heap_size);
+}
+
+test "--heap-size without a size is a user error" {
+    const args = [_][]const u8{"--heap-size"};
+    const action = try parse(&args);
+    try testing.expectEqualStrings("--heap-size requires a size such as 512MB", action.user_error);
+}
+
+test "--heap-size with something other than a size is a user error" {
+    const args = [_][]const u8{ "--eval", "(foo)", "--heap-size", "lots" };
+    const action = try parse(&args);
+    try testing.expect(action == .user_error);
+}
+
+test "a byte size is a whole number of bytes, kilobytes, megabytes or gigabytes" {
+    try testing.expectEqual(@as(?usize, 4096), cli.parseByteSize("4096"));
+    try testing.expectEqual(@as(?usize, 512 * 1024), cli.parseByteSize("512KB"));
+    try testing.expectEqual(@as(?usize, 64 * 1024 * 1024), cli.parseByteSize("64mb"));
+    try testing.expectEqual(@as(?usize, 2 * 1024 * 1024 * 1024), cli.parseByteSize("2GB"));
+}
+
+test "a byte size that is zero, has no number, or does not fit is no size" {
+    try testing.expectEqual(@as(?usize, null), cli.parseByteSize("0MB"));
+    try testing.expectEqual(@as(?usize, null), cli.parseByteSize("MB"));
+    try testing.expectEqual(@as(?usize, null), cli.parseByteSize("1.5GB"));
+    try testing.expectEqual(@as(?usize, null), cli.parseByteSize("17179869184GB"));
+}

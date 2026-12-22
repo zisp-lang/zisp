@@ -468,13 +468,13 @@ Replace the arena with a real GC. Until this phase, long-running programs leak.
     - [x] 5.5.4c. Fuzz verification: 100k random mutations seeded such that ≥10% create cross-generation pointers (fuzz harness asserts this via counter — if not, fuzzer bug). Full-scan of tenured then asserts every cross-gen pointer's card is marked
     - [x] 5.5.4d. Performance: cl-bench `boyer` regression ≤ 5% vs. non-generational baseline (numbers committed to `docs/perf-baseline.md`)
   - [x] 5.5.5. Major GC fallback (mark-sweep over tenured) — triggered when tenured exceeds 4× post-major size; verified by forcing repeated minor GCs and observing eventual major
-- [ ] 5.6. Introspection and tuning
+- [x] 5.6. Introspection and tuning
   - [x] 5.6.1. `room` built-in
   - [x] 5.6.2. `(gc)` to force a collection
   - [x] 5.6.3. `*gc-verbose*`, `*gc-trigger*`
   - [x] 5.6.4. Stats: bytes allocated, GC time, pause histogram
   - [x] 5.6.5. `ext:weak-pointer` per CMUCL convention. `(make-weak-pointer obj)` returns a weak-pointer; `(weak-pointer-value wp)` returns `(values obj t)` if `obj` is still live, `(values nil nil)` if collected. Acceptance: `tests/lisp/weak-pointer.lisp` — create weak-pointer to a fresh cons, drop strong references, force GC, `weak-pointer-value` returns `(nil nil)`; with strong reference retained, value persists across 10 forced GC cycles
-  - [ ] 5.6.6. A heap size limit set with a `--heap-size` command-line option, with a default below the machine's memory. When a collection cannot get the heap under the limit, zisp signals `storage-condition` instead of asking the operating system for more. Acceptance: `zisp --heap-size 64MB` running a loop that keeps every cons it makes signals `storage-condition`, a handler catches it, and the process's peak memory stays under 128MB
+  - [x] 5.6.6. A heap size limit set with a `--heap-size` command-line option, with a default below the machine's memory. When a collection cannot get the heap under the limit, zisp signals `storage-condition` instead of asking the operating system for more. Acceptance: `zisp --heap-size 64MB` running a loop that keeps every cons it makes signals `storage-condition`, a handler catches it, and the process's peak memory stays under 128MB
 - [x] 5.7. Finalization
   - [x] 5.7.1. Finalizer registration on heap objects
   - [x] 5.7.2. Finalizers run after GC completes, in a state where allocation is permitted (i.e. on the mutator thread, not inside the collector). Re-entrancy: a finalizer that allocates and triggers another GC must not re-enter the finalizer queue for entries currently being processed; pending finalizers from the inner GC are added to the back of the queue and run after the current pass completes. Acceptance: `tests/lisp/finalizer-recursion.lisp` runs 1000 cycles of allocate-with-finalizer-that-allocates without crash, deadlock, or skipped finalizers; finalizer count exactly matches expected

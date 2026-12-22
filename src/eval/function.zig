@@ -45,6 +45,7 @@ pub const NativeError = error{
     NoSuchPackage,
     PackageError,
     StackExhausted,
+    HeapExhausted,
     FaslVersion,
     DecodingError,
 } || std.mem.Allocator.Error || std.Io.Writer.Error;

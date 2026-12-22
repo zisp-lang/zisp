@@ -421,6 +421,10 @@ pub const Collector = struct {
 /// one due on their own.
 pub const STORAGE_TRIGGER: usize = 64 << 20;
 
+/// Room past the limit for the handlers and the debugger that run once
+/// the heap is exhausted.
+pub const LIMIT_RESERVE_BYTES: usize = 4 << 20;
+
 pub const Heap = struct {
     /// Scratch space for work a native does while it runs, which is not
     /// given back one allocation at a time.
@@ -452,6 +456,20 @@ pub const Heap = struct {
     /// large arrays and drops them never makes a collection due.
     storage_after_collection: usize = 0,
     storage_trigger: usize = STORAGE_TRIGGER,
+    /// The most bytes objects and their storage may hold, or null for no
+    /// limit.
+    limit: ?usize = null,
+    /// Set when an allocation was refused for the limit, until the
+    /// evaluator signals it.
+    limit_refused: bool = false,
+    /// Whether the reserve past the limit may be used. It is from when
+    /// the heap is exhausted until a collection gets it back under the
+    /// limit, since what the program held when it ran out is still held
+    /// while the handlers run and the stack unwinds.
+    in_limit_reserve: bool = false,
+    /// Set while a collection runs to make room under the limit, which
+    /// has to reclaim the tenured space as well as the nursery.
+    collecting_for_limit: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) Heap {
         return initSplit(allocator, allocator);
@@ -495,6 +513,46 @@ pub const Heap = struct {
         return grown >= @max(self.storage_trigger, held / 2);
     }
 
+    /// The bytes objects and their storage hold, counting the nursery as
+    /// far as it has been handed out.
+    pub fn heldBytes(self: *const Heap) usize {
+        return self.objects.stats.live_bytes + self.objects.nurseryUsed() + self.storage_live;
+    }
+
+    /// Whether `bytes` more would take the heap past its limit.
+    pub fn overLimit(self: *const Heap, bytes: usize) bool {
+        const limit = self.limit orelse return false;
+        const allowed = if (self.in_limit_reserve) limit +| LIMIT_RESERVE_BYTES else limit;
+        return self.heldBytes() +| bytes > allowed;
+    }
+
+    /// Stop using the reserve once the heap is back under its limit.
+    pub fn leaveReserveIfRoom(self: *Heap) void {
+        const limit = self.limit orelse return;
+        if (self.heldBytes() <= limit) self.in_limit_reserve = false;
+    }
+
+    /// Make room for `bytes` more under the limit, collecting first when
+    /// they do not fit. A collection runs here, so anything the caller
+    /// holds has to be rooted.
+    pub fn makeRoom(self: *Heap, bytes: usize) !void {
+        if (!self.overLimit(bytes)) return;
+        if (!self.collecting) {
+            if (self.collector) |collector| {
+                self.collecting = true;
+                self.collecting_for_limit = true;
+                defer {
+                    self.collecting = false;
+                    self.collecting_for_limit = false;
+                }
+                collector.run(collector.context) catch {};
+            }
+        }
+        if (!self.overLimit(bytes)) return;
+        self.limit_refused = true;
+        return error.OutOfMemory;
+    }
+
     const metered_vtable: std.mem.Allocator.VTable = .{
         .alloc = meteredAlloc,
         .resize = meteredResize,
@@ -512,6 +570,7 @@ pub const Heap = struct {
 
     fn meteredAlloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
         const self = metered(ptr);
+        if (self.refuseForLimit(len)) return null;
         const memory = self.storage_backing.?.rawAlloc(len, alignment, ret_addr) orelse return null;
         self.noteStorage(0, len);
         return memory;
@@ -519,6 +578,7 @@ pub const Heap = struct {
 
     fn meteredResize(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
         const self = metered(ptr);
+        if (self.refuseForLimit(new_len -| memory.len)) return false;
         if (!self.storage_backing.?.rawResize(memory, alignment, new_len, ret_addr)) return false;
         self.noteStorage(memory.len, new_len);
         return true;
@@ -526,9 +586,19 @@ pub const Heap = struct {
 
     fn meteredRemap(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
         const self = metered(ptr);
+        if (self.refuseForLimit(new_len -| memory.len)) return null;
         const moved = self.storage_backing.?.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
         self.noteStorage(memory.len, new_len);
         return moved;
+    }
+
+    /// Whether storage of `bytes` more is refused for the limit. Storage
+    /// is asked for where nothing may collect, so a refusal here does not
+    /// try a collection first.
+    fn refuseForLimit(self: *Heap, bytes: usize) bool {
+        if (!self.overLimit(bytes)) return false;
+        self.limit_refused = true;
+        return true;
     }
 
     fn meteredFree(ptr: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
@@ -537,12 +607,14 @@ pub const Heap = struct {
         self.noteStorage(memory.len, 0);
     }
 
-    /// What runs ahead of every allocation: a collection when young
-    /// space has run out, and another when torture is on so what comes
-    /// back is safe until the next one.
-    fn beforeAllocation(self: *Heap) void {
+    /// What runs ahead of every allocation of `bytes`: a collection when
+    /// young space has run out, another when torture is on so what comes
+    /// back is safe until the next one, and one more when the allocation
+    /// would take the heap past its limit.
+    fn beforeAllocation(self: *Heap, bytes: usize) !void {
         self.maybeReclaim();
         self.maybeTorture();
+        try self.makeRoom(bytes);
     }
 
     /// Reclaim the nursery in place once it has spilled into the tenured
@@ -587,7 +659,7 @@ pub const Heap = struct {
 
     /// Space for one object of type `T`, taken from the object regions.
     fn create(self: *Heap, comptime T: type) !*T {
-        self.beforeAllocation();
+        try self.beforeAllocation(@sizeOf(T));
         const bytes = try self.objects.alloc(@sizeOf(T));
         return @ptrCast(@alignCast(bytes.ptr));
     }
@@ -595,7 +667,7 @@ pub const Heap = struct {
     /// Space for an object with a variable-length tail, such as a
     /// structure's slots.
     fn createSized(self: *Heap, total: usize) ![]align(gc.ALIGNMENT) u8 {
-        self.beforeAllocation();
+        try self.beforeAllocation(total);
         return self.objects.alloc(total);
     }
 
@@ -613,7 +685,7 @@ pub const Heap = struct {
         defer held.close();
         try held.push(car_v);
         try held.push(cdr_v);
-        self.beforeAllocation();
+        try self.beforeAllocation(gc.CONS_BYTES);
         const bytes = try self.objects.allocCons();
         const cell: *Cons = @ptrCast(@alignCast(bytes.ptr));
         cell.* = .{ .car = car_v, .cdr = cdr_v };
@@ -702,8 +774,10 @@ pub const Heap = struct {
     /// first `len` are live. Room past `len` is what `vector-push-extend`
     /// fills in.
     pub fn allocStringWithCapacity(self: *Heap, len: usize, capacity: usize) !Value {
-        const obj = try self.create(HeapString);
+        try self.makeRoom(capacity *| @sizeOf(u32));
         const codes = try self.storage.alloc(u32, capacity);
+        errdefer self.storage.free(codes);
+        const obj = try self.create(HeapString);
         obj.* = .{
             .header = .{ .type_tag = .string, .size = @sizeOf(HeapString) },
             .len = len,
@@ -811,15 +885,16 @@ pub const Heap = struct {
     /// An array of the given dimensions with its own storage, every slot
     /// left as NIL.
     pub fn allocArray(self: *Heap, sizes: []const usize, element_type: ElementType) !Value {
-        const obj = try self.create(HeapArray);
-        const dims = try self.storage.alloc(u64, sizes.len);
         var total: usize = 1;
-        for (sizes, dims) |size, *d| {
-            d.* = size;
-            total *= size;
-        }
+        for (sizes) |size| total *|= size;
+        try self.makeRoom(total *| @sizeOf(Value));
         const storage = try self.storage.alloc(Value, total);
+        errdefer self.storage.free(storage);
         @memset(storage, value.NIL);
+        const dims = try self.storage.alloc(u64, sizes.len);
+        errdefer self.storage.free(dims);
+        for (sizes, dims) |size, *dim| dim.* = size;
+        const obj = try self.create(HeapArray);
         obj.* = .{
             .header = .{ .type_tag = .vector, .size = @sizeOf(HeapArray) },
             .rank = @intCast(sizes.len),

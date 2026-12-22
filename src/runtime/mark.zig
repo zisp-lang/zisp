@@ -164,8 +164,10 @@ pub const Marker = struct {
 
         if (self.visitor) |visitor| try visitor.object(visitor.context, v);
         if (v.isCons()) {
-            try self.push(heap.car(v));
+            // The car is visited first, so walking down a long list keeps
+            // one entry on the worklist instead of one for every cell.
             try self.push(heap.cdr(v));
+            try self.push(heap.car(v));
             return;
         }
         try self.visitHeapObject(v);

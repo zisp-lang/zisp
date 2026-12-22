@@ -472,6 +472,7 @@ or `warn`, the restarts are associated with the condition it signals."
     (:|PackageError| . package-error)
     (:|OutOfMemory| . storage-condition)
     (:|StackExhausted| . storage-condition)
+    (:|HeapExhausted| . storage-condition)
     (:|FaslVersion| . ext:fasl-version-error)
     (:|DecodingError| . ext:decoding-error)))
 

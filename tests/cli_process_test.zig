@@ -196,3 +196,27 @@ test "*standard-output* is a synonym stream for *terminal-io*" {
     defer outcome.deinit();
     try testing.expectEqualStrings("*TERMINAL-IO*\n", outcome.stdout);
 }
+
+/// Keeps every cons it makes until the heap runs out, then exits with 0
+/// when `storage-condition` was what stopped it.
+const keep_every_cons = "(quit (if (eq (handler-case (loop (push (cons 1 2) *kept*)) (storage-condition () (setq *kept* nil) :caught)) :caught) 0 9))";
+
+test "a loop that keeps every cons under --heap-size 64MB signals storage-condition and stays under 128MB" {
+    var child = try std.process.spawn(testing.io, .{
+        .argv = &.{ exe_path, "-q", "--heap-size", "64MB", "--batch", "--eval", "(defvar *kept* nil)", "--eval", keep_every_cons },
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .request_resource_usage_statistics = true,
+    });
+    const term = try child.wait(testing.io);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+    const peak = child.resource_usage_statistics.getMaxRss() orelse return error.TestUnexpectedResult;
+    try testing.expect(peak < 128 * 1024 * 1024);
+}
+
+test "the heap that grows past --heap-size reports that it is exhausted and exits with 1" {
+    const outcome = try run("\"$0\" -q --heap-size 64MB --batch --eval '(let ((kept nil)) (loop (push (cons 1 2) kept)))'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("zisp: error: Heap exhausted.\n", outcome.stderr);
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}

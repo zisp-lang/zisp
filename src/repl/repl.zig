@@ -204,7 +204,13 @@ pub const Repl = struct {
 
     /// Write the report of the condition a failure that unwound to the
     /// top level stands for, or the failure's name when it has none.
-    pub fn writeFailure(self: *Repl, e: anyerror, w: *std.Io.Writer) !void {
+    pub fn writeFailure(self: *Repl, failure: anyerror, w: *std.Io.Writer) !void {
+        const e: anyerror = if (failure == error.OutOfMemory) self.ev.limitFailure(Error.OutOfMemory) else failure;
+        // What the heap holds when it ran out is still held here, so the
+        // report is made in the reserve past the limit.
+        const reserve = self.ev.heap.in_limit_reserve;
+        self.ev.heap.in_limit_reserve = true;
+        defer self.ev.heap.in_limit_reserve = reserve;
         const caught = if (self.ev.error_condition.raw != 0)
             self.ev.error_condition
         else

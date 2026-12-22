@@ -52,7 +52,7 @@ pub fn collect(ev: *Evaluator) !void {
     const nursery_off = ev.heap.objects.nursery_capacity == 0;
     // Payload storage can belong to tenured objects, which only a major
     // collection reclaims.
-    const scope: Scope = if (ev.gc_requested or nursery_off or majorDue(ev) or ev.heap.storageDue()) .major else .minor;
+    const scope: Scope = if (ev.gc_requested or nursery_off or ev.heap.collecting_for_limit or majorDue(ev) or ev.heap.storageDue()) .major else .minor;
     return collectScoped(ev, scope);
 }
 
@@ -136,6 +136,7 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
 fn finishCollection(ev: *Evaluator, scope: Scope) void {
     ev.gc_count += 1;
     ev.gc_requested = false;
+    ev.heap.leaveReserveIfRoom();
     log.log(.gc, "{s} collection {d}: {d} bytes live", .{
         @tagName(scope), ev.gc_count, heldBytes(ev),
     });

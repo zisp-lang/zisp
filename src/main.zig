@@ -64,6 +64,7 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
         return @backingInt(cli.ExitCode.user_error);
     };
     defer repl.deinit();
+    repl.ev.heap.limit = plan.heap_size orelse defaultHeapLimit();
 
     var stderr_writer = std.Io.File.Writer.initStreaming(std.Io.File.stderr(), io, &.{});
     repl.ev.warn_out = &stderr_writer.interface;
@@ -144,6 +145,14 @@ fn bindCommandLineArgs(repl: *zisp.repl.Repl, script_args: []const []const u8) !
     zisp.symbol.symbol(sym).value_cell = list;
 }
 
+/// The heap limit when `--heap-size` gives none: half the machine's
+/// memory, or none where the system does not say how much it has.
+fn defaultHeapLimit() ?usize {
+    if (comptime builtin.os.tag == .wasi) return null;
+    const total = std.process.totalSystemMemory() catch return null;
+    return std.math.cast(usize, total / 2);
+}
+
 /// Read all of stdin and feed it to the REPL.
 fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
     var out_buf: [4096]u8 = undefined;
@@ -154,6 +163,7 @@ fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
 
     var repl = try zisp.repl.Repl.init(gpa, out, io);
     defer repl.deinit();
+    repl.ev.heap.limit = defaultHeapLimit();
 
     var stderr_writer = std.Io.File.Writer.initStreaming(std.Io.File.stderr(), io, &.{});
     repl.ev.warn_out = &stderr_writer.interface;

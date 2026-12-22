@@ -239,7 +239,7 @@ pub const VM = struct {
     /// this run that takes it. Returns null once one has, and otherwise
     /// the error, with every frame of the run given up.
     fn recover(self: *VM, ev: *Evaluator, first: Error, entry: usize) ?Error {
-        var err = first;
+        var err = ev.limitFailure(first);
         outer: while (true) {
             if (err == Error.StackExhausted) {
                 // Running out again inside a handler for running out is

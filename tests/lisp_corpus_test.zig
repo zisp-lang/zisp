@@ -45,15 +45,22 @@ const Fixture = struct {
 /// many were checked. The corpus runs twice: interpreted, then with every
 /// top-level form compiled first.
 fn runCorpus(name: []const u8, text: []const u8) !u32 {
-    const interpreted = try runCorpusIn(name, text, false);
-    const compiled = try runCorpusIn(name, text, true);
+    return runCorpusWithRoom(name, text, null);
+}
+
+/// Run a corpus with the heap limited to `room` bytes past what it holds
+/// once the fixture is set up, or with no limit when `room` is null.
+fn runCorpusWithRoom(name: []const u8, text: []const u8, room: ?usize) !u32 {
+    const interpreted = try runCorpusIn(name, text, false, room);
+    const compiled = try runCorpusIn(name, text, true, room);
     try testing.expectEqual(interpreted, compiled);
     return interpreted;
 }
 
-fn runCorpusIn(name: []const u8, text: []const u8, compile: bool) !u32 {
+fn runCorpusIn(name: []const u8, text: []const u8, compile: bool, room: ?usize) !u32 {
     const fx = try Fixture.init(testing.allocator);
     defer fx.deinit(testing.allocator);
+    if (room) |bytes| fx.heap.limit = fx.heap.heldBytes() + bytes;
     if (compile) {
         const mode = try fx.interner.internExtension("*EVALUATOR-MODE*");
         symbol_mod.symbol(mode).value_cell = try fx.interner.internKeyword("COMPILE");
@@ -262,6 +269,11 @@ test "environment corpus" {
 test "stack exhaustion corpus" {
     const checked = try runCorpus("stack-exhaustion", @embedFile("lisp/stack-exhaustion-corpus.lisp"));
     try testing.expectEqual(@as(u32, 5), checked);
+}
+
+test "heap exhaustion corpus" {
+    const checked = try runCorpusWithRoom("heap-exhaustion", @embedFile("lisp/heap-exhaustion-corpus.lisp"), 8 << 20);
+    try testing.expectEqual(@as(u32, 8), checked);
 }
 
 test "displaced string corpus" {

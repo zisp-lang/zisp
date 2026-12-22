@@ -30,6 +30,8 @@ pub const Plan = struct {
     /// `--image FILE` — start from a saved image instead of the boot
     /// sources.
     image: ?[]const u8 = null,
+    /// `--heap-size SIZE`: the most bytes the heap may hold.
+    heap_size: ?usize = null,
 
     pub fn deinit(self: Plan, allocator: std.mem.Allocator) void {
         allocator.free(self.ops);
@@ -60,6 +62,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
 
     var batch = false;
     var image: ?[]const u8 = null;
+    var heap_size: ?usize = null;
     var quiet = false;
     var script: ?[]const u8 = null;
     var script_args: []const []const u8 = &.{};
@@ -111,6 +114,16 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
             i += 1;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--heap-size")) {
+            const size = if (i + 1 < args.len) parseByteSize(args[i + 1]) else null;
+            if (size == null) {
+                ops.deinit(allocator);
+                return .{ .user_error = "--heap-size requires a size such as 512MB" };
+            }
+            heap_size = size;
+            i += 1;
+            continue;
+        }
         if (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q")) {
             quiet = true;
             continue;
@@ -143,7 +156,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
     }
 
     const ops_slice = try ops.toOwnedSlice(allocator);
-    if (ops_slice.len == 0 and script == null and !batch and !quiet and image == null) {
+    if (ops_slice.len == 0 and script == null and !batch and !quiet and image == null and heap_size == null) {
         allocator.free(ops_slice);
         return .repl;
     }
@@ -154,7 +167,31 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
         .script = script,
         .script_args = script_args,
         .image = image,
+        .heap_size = heap_size,
     } };
+}
+
+/// The bytes a size such as `512MB` names: a whole number followed by
+/// KB, MB or GB for that many units of 1024, 1024^2 or 1024^3 bytes, or
+/// by nothing for bytes. Null for anything else, and for zero.
+pub fn parseByteSize(text: []const u8) ?usize {
+    const units = [_]struct { suffix: []const u8, shift: std.math.Log2Int(usize) }{
+        .{ .suffix = "KB", .shift = 10 },
+        .{ .suffix = "MB", .shift = 20 },
+        .{ .suffix = "GB", .shift = 30 },
+    };
+    var digits = text;
+    var shift: std.math.Log2Int(usize) = 0;
+    for (units) |unit| {
+        if (std.ascii.endsWithIgnoreCase(text, unit.suffix)) {
+            digits = text[0 .. text.len - unit.suffix.len];
+            shift = unit.shift;
+        }
+    }
+    const count = std.fmt.parseUnsigned(usize, digits, 10) catch return null;
+    if (count == 0) return null;
+    const bytes = std.math.shlExact(usize, count, shift) catch return null;
+    return bytes;
 }
 
 pub const HELP_TEXT =
@@ -174,6 +211,8 @@ pub const HELP_TEXT =
     \\    --quiet, -q         Suppress the startup banner
     \\    --read-only FILE    Parse FILE without evaluating; report parse-rate
     \\    --image FILE        Start from an image ext:save-image wrote
+    \\    --heap-size SIZE    Limit the heap to SIZE, such as 512MB or 2GB
+    \\                        (default: half the machine's memory)
     \\    --                  End of options
     \\
     \\See https://zisp.org/docs/cli for the full reference.

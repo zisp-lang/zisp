@@ -824,7 +824,16 @@ pub const Evaluator = struct {
     /// then to the debugger when the REPL is reading from a person. A
     /// failure that has already been offered, an `error` call among them,
     /// carries its condition in `error_condition` and is passed on as is.
-    pub fn signalFailure(self: *Evaluator, err: Error) Error {
+    pub fn signalFailure(self: *Evaluator, failure: Error) Error {
+        const err = self.limitFailure(failure);
+        if (err == Error.HeapExhausted) {
+            // Running out again inside a handler for running out is not
+            // offered to the handlers a second time.
+            if (self.heap.in_limit_reserve) return err;
+            self.heap.in_limit_reserve = true;
+            self.noteReport("Heap exhausted.", &.{});
+            return self.offerFailure(err);
+        }
         if (err == Error.StackExhausted) {
             // Running out again inside a handler for running out is not
             // offered to the handlers a second time.
@@ -835,6 +844,14 @@ pub const Evaluator = struct {
             return self.offerFailure(err);
         }
         return self.offerFailure(err);
+    }
+
+    /// `HeapExhausted` for an allocation failure the heap's limit caused,
+    /// and `err` as it is otherwise.
+    pub fn limitFailure(self: *Evaluator, err: Error) Error {
+        if (err != Error.OutOfMemory or !self.heap.limit_refused) return err;
+        self.heap.limit_refused = false;
+        return Error.HeapExhausted;
     }
 
     fn offerFailure(self: *Evaluator, err: Error) Error {
@@ -873,7 +890,7 @@ pub const Evaluator = struct {
             _ = self.callFunction(run_handlers, held.items()[0..1]) catch |handler_exit| {
                 // A handler that ran out of stack again was not offered
                 // that failure, so it leaves with the one it was given.
-                if (handler_exit == Error.StackExhausted and self.error_condition.raw == 0) self.error_condition = held.items()[0];
+                if ((handler_exit == Error.StackExhausted or handler_exit == Error.HeapExhausted) and self.error_condition.raw == 0) self.error_condition = held.items()[0];
                 return handler_exit;
             };
         }
