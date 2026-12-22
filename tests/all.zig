@@ -32,6 +32,7 @@ comptime {
     _ = @import("runtime/symbol_test.zig");
     _ = @import("runtime/package_test.zig");
     _ = @import("runtime/printer_test.zig");
+    _ = @import("runtime/character_test.zig");
     _ = @import("runtime/printer_variables_test.zig");
     _ = @import("runtime/log_test.zig");
     _ = @import("runtime/read_all_test.zig");

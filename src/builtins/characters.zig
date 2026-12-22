@@ -96,8 +96,7 @@ fn charNameFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     const c = try oneChar(args);
     var buf: [character.NAME_BUFFER]u8 = undefined;
-    const name = character.nameForCodeInto(c, &buf) orelse return value.NIL;
-    return ev.heap.allocString(name);
+    return ev.heap.allocString(character.charNameInto(c, &buf));
 }
 
 fn nameCharFn(p: *anyopaque, args: []const Value) Error!Value {

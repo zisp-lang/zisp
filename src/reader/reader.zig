@@ -869,7 +869,7 @@ pub const Reader = struct {
         if (self.suppress) return value.NIL;
         const chars = token.chars.items;
         if (chars.len == 1) return Value.fromChar(chars[0].code);
-        var buf: [64]u8 = undefined;
+        var buf: [character.NAME_BUFFER]u8 = undefined;
         var len: usize = 0;
         for (chars) |c| {
             var enc: [4]u8 = undefined;

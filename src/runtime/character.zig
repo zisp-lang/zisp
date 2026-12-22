@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const unicode_letters = @import("unicode_letters.zig");
+const unicode_names = @import("unicode_names.zig");
 
 pub const CODE_LIMIT: u21 = 0x110000;
 
@@ -39,17 +40,15 @@ pub fn codeForName(name: []const u8) ?u21 {
     for (ALIASES) |entry| {
         if (std.ascii.eqlIgnoreCase(name, entry.name)) return entry.code;
     }
-    if (name.len > 2 and (name[0] == 'U' or name[0] == 'u') and name[1] == '+') {
-        const code = std.fmt.parseInt(u21, name[2..], 16) catch return null;
-        if (code >= CODE_LIMIT) return null;
-        return code;
+    if (startsWithIgnoreCase(name, "U+")) {
+        return parseHex(name[2..]);
     }
-    return null;
+    return codeForUnicodeName(name);
 }
 
-/// How wide a `U+` name can be, which is what a caller has to hand
-/// `nameForCodeInto`.
-pub const NAME_BUFFER = 10;
+/// How wide a name can be, which is what a caller has to hand
+/// `nameForCodeInto` and `charNameInto`.
+pub const NAME_BUFFER = unicode_names.LONGEST;
 
 /// The name of `code`, or null for a graphic character, which has none.
 /// A non-graphic character with no name of its own is spelled `U+` and
@@ -60,11 +59,186 @@ pub fn nameForCodeInto(code: u21, buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "U+{X:0>4}", .{code}) catch null;
 }
 
+/// The name `char-name` gives `code`: its CLHS name, else its Unicode
+/// name, else `U+` and its code.
+pub fn charNameInto(code: u21, buf: []u8) []const u8 {
+    if (nameForCode(code)) |name| return name;
+    if (unicodeNameInto(code, buf)) |name| return name;
+    return std.fmt.bufPrint(buf, "U+{X:0>4}", .{code}) catch unreachable;
+}
+
 pub fn nameForCode(code: u21) ?[]const u8 {
     for (NAMES) |entry| {
         if (entry.code == code) return entry.name;
     }
     return null;
+}
+
+// --- Unicode names ---
+
+const HANGUL_PREFIX = "HANGUL_SYLLABLE_";
+const HANGUL_VOWELS = 21;
+const HANGUL_FINALS = 28;
+
+const HANGUL_INITIAL_JAMO = [_][]const u8{
+    "G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P", "H",
+};
+const HANGUL_VOWEL_JAMO = [HANGUL_VOWELS][]const u8{
+    "A",  "AE", "YA", "YAE", "EO", "E",  "YEO", "YE", "O",  "WA", "WAE",
+    "OE", "YO", "U",  "WEO", "WE", "WI", "YU",  "EU", "YI", "I",
+};
+const HANGUL_FINAL_JAMO = [HANGUL_FINALS][]const u8{
+    "",   "G",  "GG", "GS", "N",  "NJ", "NH", "D",  "L", "LG", "LM", "LB", "LS", "LT",
+    "LP", "LH", "M",  "B",  "BS", "S",  "SS", "NG", "J", "C",  "K",  "T",  "P",  "H",
+};
+
+/// The Unicode name of `code` with spaces written as underscores, or
+/// null for a code point Unicode leaves unnamed.
+fn unicodeNameInto(code: u21, buf: []u8) ?[]const u8 {
+    if (code >= unicode_names.HANGUL_FIRST and code <= unicode_names.HANGUL_LAST) {
+        const offset = code - unicode_names.HANGUL_FIRST;
+        return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{
+            HANGUL_PREFIX,
+            HANGUL_INITIAL_JAMO[offset / (HANGUL_VOWELS * HANGUL_FINALS)],
+            HANGUL_VOWEL_JAMO[offset / HANGUL_FINALS % HANGUL_VOWELS],
+            HANGUL_FINAL_JAMO[offset % HANGUL_FINALS],
+        }) catch unreachable;
+    }
+    for (unicode_names.PREFIXED) |range| {
+        if (code >= range.first and code <= range.last) {
+            return std.fmt.bufPrint(buf, "{s}-{X:0>4}", .{ range.prefix, code }) catch unreachable;
+        }
+    }
+    const index = listedIndex(code) orelse return null;
+    return listedName(index, buf);
+}
+
+/// Where `code` sits among the names spelled out word by word.
+fn listedIndex(code: u21) ?usize {
+    const runs = &unicode_names.RUNS;
+    var low: usize = 0;
+    var high: usize = runs.len;
+    while (low < high) {
+        const mid = (low + high) / 2;
+        const run = runs[mid];
+        if (code < run.first) {
+            high = mid;
+        } else if (code >= run.first + run.count) {
+            low = mid + 1;
+        } else {
+            return run.index + (code - run.first);
+        }
+    }
+    return null;
+}
+
+fn listedName(index: usize, buf: []u8) []const u8 {
+    const names = &unicode_names.NAMES;
+    var at: usize = unicode_names.BLOCK_STARTS[index / unicode_names.BLOCK];
+    for (0..index % unicode_names.BLOCK) |_| at += 1 + @as(usize, names[at]);
+    const end = at + 1 + @as(usize, names[at]);
+    at += 1;
+    var len: usize = 0;
+    while (at < end) {
+        var word: usize = names[at];
+        at += 1;
+        if (word >= 0x80) {
+            word = (word & 0x7F) << 8 | names[at];
+            at += 1;
+        }
+        if (len > 0) {
+            buf[len] = '_';
+            len += 1;
+        }
+        const separator_after = unicode_names.WORD_STARTS[word + 1] - 1;
+        const text = unicode_names.WORDS[unicode_names.WORD_STARTS[word]..separator_after];
+        @memcpy(buf[len..][0..text.len], text);
+        len += text.len;
+    }
+    return buf[0..len];
+}
+
+fn codeForUnicodeName(name: []const u8) ?u21 {
+    if (startsWithIgnoreCase(name, HANGUL_PREFIX)) return hangulCode(name[HANGUL_PREFIX.len..]);
+    if (std.mem.lastIndexOfScalar(u8, name, '-')) |dash| {
+        if (parseHex(name[dash + 1 ..])) |code| {
+            for (unicode_names.PREFIXED) |range| {
+                if (std.ascii.eqlIgnoreCase(name[0..dash], range.prefix) and
+                    code >= range.first and code <= range.last) return code;
+            }
+        }
+    }
+    return listedCode(name);
+}
+
+fn hangulCode(jamo: []const u8) ?u21 {
+    for (HANGUL_INITIAL_JAMO, 0..) |initial, initial_index| {
+        if (!startsWithIgnoreCase(jamo, initial)) continue;
+        const after_initial = jamo[initial.len..];
+        for (HANGUL_VOWEL_JAMO, 0..) |vowel, vowel_index| {
+            if (!startsWithIgnoreCase(after_initial, vowel)) continue;
+            const after_vowel = after_initial[vowel.len..];
+            for (HANGUL_FINAL_JAMO, 0..) |final, final_index| {
+                if (!std.ascii.eqlIgnoreCase(after_vowel, final)) continue;
+                const offset = (initial_index * HANGUL_VOWELS + vowel_index) * HANGUL_FINALS + final_index;
+                return unicode_names.HANGUL_FIRST + @as(u21, @intCast(offset));
+            }
+        }
+    }
+    return null;
+}
+
+/// The code whose word-by-word name is `name`, found by a binary search
+/// of the names in order.
+fn listedCode(name: []const u8) ?u21 {
+    if (name.len > NAME_BUFFER) return null;
+    var buf: [NAME_BUFFER]u8 = undefined;
+    const order = &unicode_names.BY_NAME;
+    var low: usize = 0;
+    var high: usize = order.len;
+    while (low < high) {
+        const mid = (low + high) / 2;
+        const candidate = listedName(order[mid], &buf);
+        switch (orderUppercased(name, candidate)) {
+            .lt => high = mid,
+            .gt => low = mid + 1,
+            .eq => return listedCodeAt(order[mid]),
+        }
+    }
+    return null;
+}
+
+fn listedCodeAt(index: usize) u21 {
+    for (unicode_names.RUNS) |run| {
+        if (index >= run.index and index < run.index + run.count) {
+            return run.first + @as(u21, @intCast(index - run.index));
+        }
+    }
+    unreachable;
+}
+
+/// Orders `name` against an uppercase `candidate` as if `name` were
+/// uppercase too.
+fn orderUppercased(name: []const u8, candidate: []const u8) std.math.Order {
+    for (name[0..@min(name.len, candidate.len)], candidate[0..@min(name.len, candidate.len)]) |a, b| {
+        const order = std.math.order(std.ascii.toUpper(a), b);
+        if (order != .eq) return order;
+    }
+    return std.math.order(name.len, candidate.len);
+}
+
+fn startsWithIgnoreCase(text: []const u8, prefix: []const u8) bool {
+    return text.len >= prefix.len and std.ascii.eqlIgnoreCase(text[0..prefix.len], prefix);
+}
+
+/// One to six hex digits and nothing else, naming a code below
+/// `CODE_LIMIT`.
+fn parseHex(text: []const u8) ?u21 {
+    if (text.len == 0 or text.len > 6) return null;
+    var code: u32 = 0;
+    for (text) |c| code = code * 16 + (std.fmt.charToDigit(c, 16) catch return null);
+    if (code >= CODE_LIMIT) return null;
+    return @intCast(code);
 }
 
 // --- case mapping ---

@@ -129,11 +129,62 @@ test "char-name and name-char cover the named characters" {
     try fx.expectText("(char-name #\\Newline)", "Newline");
     try fx.expectText("(char-name #\\Null)", "Null");
     try fx.expectText("(char-name #\\Rubout)", "Rubout");
-    try fx.expectNil("(char-name #\\a)");
     try fx.expectChar("(name-char \"Space\")", ' ');
     try fx.expectChar("(name-char \"newline\")", '\n');
     try fx.expectChar("(name-char \"Linefeed\")", '\n');
     try fx.expectNil("(name-char \"nonesuch\")");
+}
+
+test "char-name and name-char use Unicode names with underscores for spaces" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectText("(char-name #\\a)", "LATIN_SMALL_LETTER_A");
+    try fx.expectText("(char-name (code-char 955))", "GREEK_SMALL_LETTER_LAMDA");
+    try fx.expectChar("(name-char \"GREEK_SMALL_LETTER_LAMDA\")", 955);
+    try fx.expectChar("(name-char \"greek_small_letter_lamda\")", 955);
+    try fx.expectChar("#\\GREEK_SMALL_LETTER_LAMDA", 955);
+    try fx.expectText("(char-name #\\-)", "HYPHEN-MINUS");
+    try fx.expectChar("(name-char \"hyphen-minus\")", '-');
+    try fx.expectChar("(name-char \"TANGUT_COMPONENT-001\")", 0x18800);
+    try fx.expectNil("(name-char \"GREEK_SMALL_LETTER\")");
+    try fx.expectNil("(name-char \"GREEK_SMALL_LETTER_LAMDAS\")");
+    try fx.expectNil("(name-char (make-string 100 :initial-element #\\A))");
+}
+
+test "char-name spells the ideographs as a prefix and the code in hex" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectText("(char-name (code-char #x4E00))", "CJK_UNIFIED_IDEOGRAPH-4E00");
+    try fx.expectChar("(name-char \"cjk_unified_ideograph-4e00\")", 0x4E00);
+    try fx.expectText("(char-name (code-char #x17000))", "TANGUT_IDEOGRAPH-17000");
+    try fx.expectChar("(name-char \"TANGUT_IDEOGRAPH-18D08\")", 0x18D08);
+    try fx.expectNil("(name-char \"CJK_UNIFIED_IDEOGRAPH-0041\")");
+    try fx.expectNil("(name-char \"CJK_UNIFIED_IDEOGRAPH-+4E00\")");
+    try fx.expectNil("(name-char \"CJK_UNIFIED_IDEOGRAPH-\")");
+}
+
+test "char-name builds Hangul syllable names from their parts" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectText("(char-name (code-char #xAC00))", "HANGUL_SYLLABLE_GA");
+    try fx.expectText("(char-name (code-char #xD7A3))", "HANGUL_SYLLABLE_HIH");
+    try fx.expectText("(char-name (code-char #xC544))", "HANGUL_SYLLABLE_A");
+    try fx.expectChar("(name-char \"hangul_syllable_gag\")", 0xAC01);
+    try fx.expectChar("(name-char \"HANGUL_SYLLABLE_A\")", 0xC544);
+    try fx.expectNil("(name-char \"HANGUL_SYLLABLE_X\")");
+}
+
+test "char-name gives a U+ name to a character Unicode leaves unnamed or names as CLHS names another" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectText("(char-name (code-char #x40000))", "U+40000");
+    try fx.expectChar("(name-char \"U+40000\")", 0x40000);
+    try fx.expectText("(char-name (code-char #xE000))", "U+E000");
+    try fx.expectText("(char-name (code-char #x1F5CF))", "U+1F5CF");
+    try fx.expectChar("(name-char \"Page\")", 12);
+    try fx.expectNil("(name-char \"U+1234567\")");
+    try fx.expectNil("(name-char \"U+110000\")");
+    try fx.expectNil("(name-char \"U+\")");
 }
 
 test "char-name and name-char check their arguments" {

@@ -351,12 +351,12 @@ Fill out the type system so real CL programs can load.
   - [x] 4.5.7. Numeric contagion rules (integer + float → float)
   - [x] 4.5.8. `gcd`, `lcm`, `expt` (including edge cases: `(expt 0 0) => 1`, `(expt -2 1/2)` returns complex, `(expt 2 1000)` returns bignum), `isqrt`, `sqrt`, `log` (1-arg natural log; 2-arg arbitrary base; `(log 0)` signals `arithmetic-error`), `exp`, `sin`/`cos`/`tan`/`asin`/`acos`/`atan` (2-arg `atan` with proper quadrant handling), `sinh`/`cosh`/`tanh` and inverses. Acceptance: `vendor/ansi-test/numbers/` transcendental files (count, embed) ≥ 85% pass rate
   - [x] 4.5.9. `random` and `*random-state*`
-- [ ] 4.6. Characters
+- [x] 4.6. Characters
   - [x] 4.6.1. Character object distinct from fixnum
   - [x] 4.6.2. `char-code`, `code-char`, `char-name`, `name-char`
   - [x] 4.6.3. `alpha-char-p`, `alphanumericp`, `digit-char-p`, `upper-case-p`, `lower-case-p`
   - [x] 4.6.4. Full Unicode case mapping. Acceptance: 50 cases in `tests/lisp/unicode-cases.lisp` pass, MUST include: Turkish locale i/I/ı/İ pair behavior, German ß ↔ SS round-trip, Greek final sigma context (ς in word-final, σ elsewhere), ligatures (ﬃ → FFI), combining marks (composed vs decomposed equivalence), surrogate pair edge cases at the BMP boundary, and at least 5 cases from `SpecialCasing.txt` that Zig's stdlib doesn't handle (forces manual port of those rows). NOT bail-able to "ASCII + BMP" — the Turkish and ligature cases are required
-  - [ ] 4.6.5. Every Unicode character has its Unicode name for `char-name` and `name-char`, with spaces written as underscores, so `#\GREEK_SMALL_LETTER_LAMBDA` reads. Acceptance: `(char-name (code-char 955))` returns `"GREEK_SMALL_LETTER_LAMBDA"`, `name-char` of that name returns the character, and for every assigned code point `name-char` of its `char-name` returns it
+  - [x] 4.6.5. Every Unicode character has its Unicode name for `char-name` and `name-char`, with spaces written as underscores, so `#\GREEK_SMALL_LETTER_LAMDA` reads. Acceptance: `(char-name (code-char 955))` returns `"GREEK_SMALL_LETTER_LAMDA"`, `name-char` of that name returns the character, and for every assigned code point `name-char` of its `char-name` returns it
 - [ ] 4.7. Pathnames and streams
   - [x] 4.7.1. `pathname` type with all six components (host/device/directory/name/type/version). Physical pathnames only at this phase — logical pathnames explicitly stubbed with a `feature-not-implemented` error and tracked as 4.7.9 below. NOT bail-able to "skip version" — the version component (`:newest`, `:wild`, integer) must round-trip through `make-pathname`/`pathname-version`
   - [x] 4.7.2. `make-pathname`, `merge-pathnames`, `namestring`, `parse-namestring`. `merge-pathnames` follows the "missing component" rules from CLHS 19.2.2.4 exactly. Acceptance: `vendor/ansi-test/pathnames/` pass rate ≥ 85% on the non-logical-pathname subset; specifically, all 18 `merge-pathnames*.lsp` test cases pass

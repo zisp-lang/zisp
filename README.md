@@ -189,6 +189,8 @@ write only to that repository.
   `coverage/test/cobertura.xml`.
 - `scripts/unicode_letters.py` writes `src/runtime/unicode_letters.zig` from
   the Unicode database Python ships with.
+- `scripts/unicode_names.py` writes `src/runtime/unicode_names.zig`, the
+  character names `char-name` and `name-char` use, from the same database.
 - `scripts/misplaced_tests.sh` finds tests in `src/` that belong under
   `tests/`.
 - `scripts/line_counts.sh` lists Zig source files by line count.
