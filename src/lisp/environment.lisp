@@ -231,9 +231,102 @@ around it, and the index where reading stopped."
 
 ;;; --- looking at objects ---
 
+(defun %inspect-list-length (list)
+  "The length of LIST when it is a proper list, otherwise NIL."
+  (do ((count 0 (1+ count))
+       (rest list (cdr rest)))
+      ((atom rest) (and (null rest) count))))
+
+(defun %inspect-slots (object)
+  (mapcar (lambda (slotd)
+            (let ((name (slot-definition-name slotd)))
+              (if (slot-boundp object name)
+                  (list :named (prin1-to-string name) (slot-value object name))
+                  (list :unbound (prin1-to-string name)))))
+          (class-slots (class-of object))))
+
+(defun %inspect-parts (object)
+  "A phrase saying what OBJECT is, and its parts: (:element value),
+(:named label value) or (:unbound label), each label a string."
+  (let ((length (and (consp object) (%inspect-list-length object))))
+    (cond (length
+           (values (format nil "is a list of ~D element~:P." length)
+                   (mapcar (lambda (element) (list :element element)) object)))
+          ((consp object)
+           (values "is a cons."
+                   (list (list :named "CAR" (car object))
+                         (list :named "CDR" (cdr object)))))
+          ((and (vectorp object) (not (stringp object)))
+           (values (format nil "is a vector of ~D element~:P." (length object))
+                   (map 'list (lambda (element) (list :element element)) object)))
+          ((hash-table-p object)
+           (let ((parts '()))
+             (maphash (lambda (key value) (push (list :named (prin1-to-string key) value) parts)) object)
+             (values (format nil "is a hash table with ~D entr~:@P." (hash-table-count object))
+                     (nreverse parts))))
+          ((typep object 'standard-object)
+           (values (format nil "is an instance of ~S." (class-name (class-of object)))
+                   (%inspect-slots object)))
+          ((%structure-p object)
+           (values (format nil "is a structure of type ~S." (type-of object))
+                   (%inspect-slots object)))
+          ((symbolp object)
+           (values "is a symbol."
+                   (list (list :named "NAME" (symbol-name object))
+                         (list :named "PACKAGE" (symbol-package object))
+                         (if (boundp object)
+                             (list :named "VALUE" (symbol-value object))
+                             (list :unbound "VALUE"))
+                         (if (fboundp object)
+                             (list :named "FUNCTION" (fdefinition object))
+                             (list :unbound "FUNCTION"))
+                         (list :named "PLIST" (symbol-plist object)))))
+          (t
+           (values (format nil "is of type ~S." (type-of object)) '())))))
+
+(defun %inspect-show (object stream)
+  (multiple-value-bind (description parts) (%inspect-parts object)
+    (format stream "~&~S ~A~%" object description)
+    (let ((index 0))
+      (dolist (part parts)
+        (ecase (first part)
+          (:element (format stream "  ~D: ~S~%" index (second part)))
+          (:named (format stream "  ~D: ~A = ~S~%" index (second part) (third part)))
+          (:unbound (format stream "  ~D: ~A is unbound~%" index (second part))))
+        (incf index)))))
+
 (defun inspect (object)
-  (describe object)
-  (values))
+  "Show OBJECT's parts numbered and read commands at the `Inspect>` prompt:
+a number inspects that part, :up goes back to the previous object and
+:quit returns."
+  (let ((stream *query-io*)
+        (end (list :end))
+        (objects (list object)))
+    (%inspect-show object stream)
+    (loop
+      (format stream "Inspect> ")
+      (finish-output stream)
+      (let ((input (handler-case (read stream nil end)
+                     (error () nil))))
+        (cond ((or (eq input end) (eq input :quit))
+               (fresh-line stream)
+               (return (values)))
+              ((eq input :up)
+               (cond ((cdr objects)
+                      (pop objects)
+                      (%inspect-show (first objects) stream))
+                     (t
+                      (format stream "~&;; This is the first object.~%"))))
+              ((integerp input)
+               (let ((part (nth-value 1 (%inspect-parts (first objects)))))
+                 (setf part (and (<= 0 input) (nth input part)))
+                 (case (first part)
+                   ((nil) (format stream "~&;; There is no part ~D.~%" input))
+                   (:unbound (format stream "~&;; ~A is unbound.~%" (second part)))
+                   (t (push (car (last part)) objects)
+                      (%inspect-show (first objects) stream)))))
+              (t
+               (format stream "~&;; A number inspects that part, :up goes back to the previous object, and :quit returns.~%")))))))
 
 ;; There is no transcript to keep, so dribble only says so.
 (defun dribble (&optional pathname)

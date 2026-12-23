@@ -514,7 +514,7 @@ Common Lisp's condition system is more powerful than exceptions in most language
   - [x] 6.4.4c. Standard restart `muffle-warning` — `warn` establishes; suppresses the warning print
   - [x] 6.4.4d. Standard restarts `store-value`, `use-value` — establishment by `signal`/`error`; differ in whether the value is stored back at the source or just used
   - [x] 6.4.5. `with-condition-restarts` associates a restart set with a specific condition object so `compute-restarts` can filter by condition. Acceptance: 5 cases in `tests/lisp/with-condition-restarts.lisp` — establish 3 restarts under `with-condition-restarts` for condition A, signal A and B; `compute-restarts` for A returns the associated subset; for B returns only the unassociated restarts; restarts established outside `with-condition-restarts` are visible to all conditions
-- [ ] 6.5. Debugger
+- [x] 6.5. Debugger
   - [x] 6.5.1. `*debugger-hook*`
   - [x] 6.5.2. Default debugger. Split into 6 milestones:
     - [x] 6.5.2a. Debugger entry banner: prints condition report (via `format`; `print-object` once 7.5.1 lands), lists numbered restarts with their reports, prompts `Debug>`. `tests/lisp/debugger-banner.lisp` asserts exact output for 3 conditions
@@ -528,7 +528,7 @@ Common Lisp's condition system is more powerful than exceptions in most language
   - [x] 6.5.5. `(backtrace)` called at the REPL's `Debug>` prompt lists every frame active when the error was signaled, including functions defined at the REPL and in a loaded file. Acceptance: after `(defun inner (x) (car x))`, `(defun outer () (inner 5))` and `(outer)` at the REPL, `(backtrace)` at `Debug>` lists INNER with argument 5 and OUTER, and the same holds when the definitions and call come from `load`
   - [x] 6.5.6. The debugger takes commands at `Debug>`: `:help` lists the commands, `:backtrace` prints the frames one per line with their source positions, `:frame N` selects a frame and `:locals` prints its variables, `:source` prints the selected frame's source form, and `:abort` and `:continue` invoke those restarts. Acceptance: a scripted session runs each command after an error two calls deep and matches the expected output, and `:abort` returns to the `*` prompt
   - [x] 6.5.7. `step` evaluates its form one call at a time: before each call it prints the form and waits at a `Step>` prompt for `:step` (go into the call), `:next` (run the call and stop after it), `:out` (finish the current function), and `:continue` (run to the end). Acceptance: a scripted session steps through `(+ (sq 2) 1)` with each command and matches the expected output, and `step` returns 5
-  - [ ] 6.5.8. `inspect` is interactive: it prints the object's parts numbered, a number selects a part and inspects it, `:up` goes back to the previous object, and `:quit` returns. Acceptance: a scripted session inspects a list, a structure, a CLOS instance and a hash table, selects a part of each and goes back, and matches the expected output
+  - [x] 6.5.8. `inspect` is interactive: it prints the object's parts numbered, a number selects a part and inspects it, `:up` goes back to the previous object, and `:quit` returns. Acceptance: a scripted session inspects a list, a structure, a CLOS instance and a hash table, selects a part of each and goes back, and matches the expected output
 - [x] 6.6. Unwinding
   - [x] 6.6.1. `unwind-protect` runs cleanup on every non-local exit. Split into 5 milestones (each adds cases to `tests/lisp/unwind-protect-corpus.lisp`):
     - [x] 6.6.1a. Normal exit + signaled error — cleanup runs in both. 4 cases

@@ -1,0 +1,95 @@
+* (1 (2 3) "four") is a list of 3 elements.
+  0: 1
+  1: (2 3)
+  2: "four"
+Inspect> (2 3) is a list of 2 elements.
+  0: 2
+  1: 3
+Inspect> 2 is of type (INTEGER 0 1152921504606846975).
+Inspect> (2 3) is a list of 2 elements.
+  0: 2
+  1: 3
+Inspect> (1 (2 3) "four") is a list of 3 elements.
+  0: 1
+  1: (2 3)
+  2: "four"
+Inspect> ;; This is the first object.
+Inspect> ;; There is no part 3.
+Inspect> ;; There is no part -1.
+Inspect> ;; A number inspects that part, :up goes back to the previous object, and :quit returns.
+Inspect> 
+;; A number inspects that part, :up goes back to the previous object, and :quit returns.
+Inspect> NIL
+* POINT
+* #S(POINT :X 1 :Y (2 3)) is a structure of type POINT.
+  0: X = 1
+  1: Y = (2 3)
+Inspect> (2 3) is a list of 2 elements.
+  0: 2
+  1: 3
+Inspect> #S(POINT :X 1 :Y (2 3)) is a structure of type POINT.
+  0: X = 1
+  1: Y = (2 3)
+Inspect> NIL
+* #<STANDARD-CLASS ACCOUNT>
+* #<ACCOUNT  {address}> is an instance of ACCOUNT.
+  0: OWNER = "Ada"
+  1: BALANCE is unbound
+Inspect> "Ada" is of type (SIMPLE-ARRAY CHARACTER (3)).
+Inspect> #<ACCOUNT  {address}> is an instance of ACCOUNT.
+  0: OWNER = "Ada"
+  1: BALANCE is unbound
+Inspect> ;; BALANCE is unbound.
+Inspect> NIL
+* *TABLE*
+* #(7 8)
+* #<HASH-TABLE :TEST EQL :COUNT 2 {address}> is a hash table with 2 entries.
+  0: :A = 1
+  1: :B = #(7 8)
+Inspect> #(7 8) is a vector of 2 elements.
+  0: 7
+  1: 8
+Inspect> 8 is of type (INTEGER 0 1152921504606846975).
+Inspect> #(7 8) is a vector of 2 elements.
+  0: 7
+  1: 8
+Inspect> #<HASH-TABLE :TEST EQL :COUNT 2 {address}> is a hash table with 2 entries.
+  0: :A = 1
+  1: :B = #(7 8)
+Inspect> NIL
+* (1 2 . 3) is a cons.
+  0: CAR = 1
+  1: CDR = (2 . 3)
+Inspect> (2 . 3) is a cons.
+  0: CAR = 2
+  1: CDR = 3
+Inspect> 2 is of type (INTEGER 0 1152921504606846975).
+Inspect> NIL
+* *LIMIT*
+* *LIMIT* is a symbol.
+  0: NAME = "*LIMIT*"
+  1: PACKAGE = #<PACKAGE "COMMON-LISP-USER">
+  2: VALUE = 10
+  3: FUNCTION is unbound
+  4: PLIST = NIL
+Inspect> 10 is of type (INTEGER 0 1152921504606846975).
+Inspect> *LIMIT* is a symbol.
+  0: NAME = "*LIMIT*"
+  1: PACKAGE = #<PACKAGE "COMMON-LISP-USER">
+  2: VALUE = 10
+  3: FUNCTION is unbound
+  4: PLIST = NIL
+Inspect> ;; FUNCTION is unbound.
+Inspect> NIL
+* AREA
+* AREA is a symbol.
+  0: NAME = "AREA"
+  1: PACKAGE = #<PACKAGE "COMMON-LISP-USER">
+  2: VALUE is unbound
+  3: FUNCTION = #<FUNCTION AREA>
+  4: PLIST = NIL
+Inspect> #<FUNCTION AREA> is of type FUNCTION.
+Inspect> NIL
+* 42 is of type (INTEGER 0 1152921504606846975).
+Inspect> 0
+* 

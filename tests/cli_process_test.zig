@@ -81,6 +81,18 @@ test "the end of the input at the Step> prompt runs the form to the end" {
     try testing.expectEqualStrings("* (+ 1 2)\nStep> 3\n* \n", outcome.stdout);
 }
 
+test "inspect shows the parts of a list, a structure, an instance and a hash table, selects a part and goes back" {
+    const outcome = try run("\"$0\" -q < tests/lisp/inspect-session.lisp | sed 's/{[0-9A-F]*}/{address}/g'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(@embedFile("lisp/inspect-session.expected"), outcome.stdout);
+}
+
+test "the end of the input at the Inspect> prompt returns from inspect" {
+    const outcome = try run("printf '%s\\n' '(inspect 7)' | \"$0\" -q");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("* 7 is of type (INTEGER 0 1152921504606846975).\nInspect> NIL\n* \n", outcome.stdout);
+}
+
 test "load from --eval reports a file error naming the file" {
     const outcome = try run("\"$0\" -q --batch --eval '(load \"nothing.lisp\")'");
     defer outcome.deinit();
