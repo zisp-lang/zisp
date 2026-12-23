@@ -100,6 +100,9 @@ pub const HeapFunction = struct {
     // backtrace and the debugger see where it was called from. Set on the
     // functions that signal conditions.
     keeps_caller: bool = false,
+    // `step` does not stop inside it: a macro expander, a function zisp's
+    // own Lisp sources define, or a closure made while running one.
+    step_skips: bool = false,
     payload: union {
         native: NativeFn,
         closure: Closure,
@@ -273,6 +276,7 @@ pub fn allocMacro(
 ) !Value {
     const v = try allocClosure(allocator, name, params, body, captured_env, captured_fenv);
     asFunction(v).payload.closure.is_macro = true;
+    asFunction(v).step_skips = true;
     asFunction(v).payload.closure.def_pos = def_pos;
     return v;
 }

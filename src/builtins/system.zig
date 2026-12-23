@@ -440,6 +440,8 @@ const PathVarBindings = struct {
 pub fn evalSource(ev: *Evaluator, source: []const u8) Error!void {
     var text = reader_mod.Source.init(source);
     var rd = reader_mod.Reader.init(&text, ev.heap, ev.interner);
+    ev.loading_system_sources = true;
+    defer ev.loading_system_sources = false;
     return evalForms(ev, &rd, false);
 }
 

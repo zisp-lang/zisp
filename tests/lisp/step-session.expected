@@ -1,0 +1,82 @@
+* SQ
+* (+ (SQ 2) 1)
+Step>   (SQ 2)
+Step>     (* X X)
+Step>     => 4
+  => 4
+=> 5
+5
+* (+ (SQ 2) 1)
+Step>   (SQ 2)
+Step>   => 4
+=> 5
+5
+* (+ (SQ 2) 1)
+Step>   (SQ 2)
+Step>     (* X X)
+Step>   => 4
+=> 5
+5
+* (+ (SQ 2) 1)
+Step> 5
+* (+ (SQ 2) 1)
+Step> 5
+* (+ (SQ 2) 1)
+Step> ;; :step goes into the call, :next runs it, :out finishes the current function, and :continue runs to the end.
+Step> 
+;; :step goes into the call, :next runs it, :out finishes the current function, and :continue runs to the end.
+Step> => 5
+5
+* NONE
+* TWO
+* (LIST (MULTIPLE-VALUE-LIST (TWO)) (MULTIPLE-VALUE-LIST (NONE)))
+Step>   (TWO)
+Step>   => 1, 2
+  (NONE)
+Step>   => No values
+=> ((1 2) NIL)
+((1 2) NIL)
+* 6
+* ((LAMBDA (X) (SQ X)) 3)
+Step>   (SQ X)
+Step>     (* X X)
+Step>     => 9
+  => 9
+=> 9
+9
+* (MAPCAR (LAMBDA (X) (SQ X)) (QUOTE (1 2)))
+Step>   (SQ X)
+Step>   => 1
+  (SQ X)
+Step> (1 4)
+* CUBE
+* CUBE
+* (CUBE 2)
+Step>   (* X X)
+Step>   => 4
+=> 8
+8
+* (CAR (SQ 2))
+Step>   (SQ 2)
+Step>   => 4
+;; Debugger entered on TYPE-ERROR:
+;;   4 is not of type LIST.
+;; Restarts:
+;;   0: [ABORT] Return to the top level.
+Debug> ;; Aborted.
+* 3
+* (SQ 5)
+Step>   (* X X)
+Step>   => 25
+=> 25
+25
+* :NOT-A-FUNCTION
+* :NO-THUNK
+* COMMON-LISP::%STEP-PROMPT
+* 36
+* COMMON-LISP::%STEP-PROMPT
+* COMMON-LISP::%STEP-RESULT
+* 49
+* COMMON-LISP::%STEP-PROMPT
+* 64
+* 

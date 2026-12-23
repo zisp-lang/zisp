@@ -240,6 +240,39 @@ the interrupted form."
     (error 'ext::interactive-interrupt))
   nil)
 
+;; The interpreter calls these for `step`.
+
+(defun %step-indent (level stream)
+  (dotimes (column (* 2 (1- level)))
+    (write-char #\Space stream)))
+
+(defun %step-prompt (form level)
+  "Show FORM, the call about to be made LEVEL calls in, and return the
+command read at the `Step>` prompt."
+  (let ((stream *debug-io*)
+        (end (list :end)))
+    (%step-indent level stream)
+    (format stream "~S~%" form)
+    (loop
+      (format stream "Step> ")
+      (finish-output stream)
+      (let ((input (handler-case (read stream nil end)
+                     (error () nil))))
+        (cond ((eq input end)
+               (fresh-line stream)
+               (return :continue))
+              ((member input '(:step :next :out :continue))
+               (return input))
+              (t
+               (format stream "~&;; :step goes into the call, :next runs it, :out finishes the current function, and :continue runs to the end.~%")))))))
+
+(defun %step-result (values level)
+  (let ((stream *debug-io*))
+    (%step-indent level stream)
+    (if values
+        (format stream "=> ~{~S~^, ~}~%" values)
+        (format stream "=> No values~%"))))
+
 ;; A call that signals keeps the frame that made it, so the place it was
 ;; signaled from stays in the backtrace even when the call is the last
 ;; thing a function does.

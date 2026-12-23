@@ -230,14 +230,16 @@ fn lambda(ev: *Evaluator, args: Value) Error!Value {
     const body = heap.cdr(args);
     try validateParams(ev, params);
     try ev.env.captureCurrent();
-    return ev.set1(try function.allocHeapClosure(
+    const closure = try function.allocHeapClosure(
         ev.heap,
         null,
         params,
         body,
         ev.env.top_value,
         ev.env.top_function,
-    ));
+    );
+    function.asFunction(closure).step_skips = ev.stepSkips();
+    return ev.set1(closure);
 }
 
 fn flet(ev: *Evaluator, args: Value) Error!Value {
@@ -283,6 +285,7 @@ fn localFunctions(ev: *Evaluator, args: Value, recursive: bool) Error!Value {
             ev.env.top_value,
             captured_fenv,
         );
+        function.asFunction(closure).step_skips = ev.stepSkips();
         try frame.bind(ev.env.frameAllocator(), name, closure);
         rest = heap.cdr(rest);
     }
@@ -446,6 +449,7 @@ fn defun(ev: *Evaluator, args: Value) Error!Value {
         ev.env.top_value,
         ev.env.top_function,
     );
+    function.asFunction(closure).step_skips = ev.stepSkips();
     ev.env.defineGlobalFunction(name, closure);
     // A function proclaimed inline keeps what its calls are expanded
     // into, as a compiled `defun` does.

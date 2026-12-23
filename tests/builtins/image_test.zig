@@ -77,6 +77,7 @@ const session =
     \\(defun image-test-counter (n)
     \\  (let ((count n)) (flet ((bump () (setq count (+ count 1)))) (bump) (car count))))
     \\(compile 'image-test-counter)
+    \\(defun image-test-stepped (x) (+ x 1))
 ;
 
 fn saveSession(path: []const u8) !void {
@@ -122,6 +123,14 @@ test "an image of a session starts a session where its definitions work" {
         \\                       (list (cl::%frame-locals index) (cl::%frame-eval index '(bump))))))))
         \\           (image-test-counter 7)))
         \\       '(((n . 7) (count . 8)) 9))
+    )).equalsRaw(value.T));
+    try testing.expect((try fx.evalStr(
+        \\(defvar *image-test-shown* nil)
+        \\(defun cl::%step-prompt (form level) (declare (ignore level)) (push form *image-test-shown*) :step)
+        \\(fmakunbound 'cl::%step-result)
+        \\(step (list (write-to-string 5) (image-test-stepped 2)))
+        \\(equal (reverse *image-test-shown*)
+        \\       '((list (write-to-string 5) (image-test-stepped 2)) (write-to-string 5) (image-test-stepped 2) (+ x 1)))
     )).equalsRaw(value.T));
 }
 

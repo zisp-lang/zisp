@@ -1448,8 +1448,8 @@ KEYS unless the first :allow-other-keys among them is true."
                  (/ (- (get-internal-real-time) ,start)
                     (float internal-time-units-per-second)))))))
 
-;; `step` evaluates its form; there is no single stepper.
-(defmacro step (form) form)
+(defmacro step (form)
+  `(%step (lambda () ,form)))
 
 (defmacro with-compilation-unit ((&rest options) &body body)
   (declare (ignore options))

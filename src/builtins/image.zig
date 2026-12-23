@@ -426,7 +426,7 @@ const Writer = struct {
                 const c = f.payload.closure;
                 try self.int(u8, @backingInt(Tag.closure));
                 try self.text(f.name orelse "");
-                try self.int(u8, flags | (@as(u8, @intFromBool(f.name != null)) << 2) | (@as(u8, @intFromBool(c.is_macro)) << 3));
+                try self.int(u8, flags | (@as(u8, @intFromBool(f.name != null)) << 2) | (@as(u8, @intFromBool(c.is_macro)) << 3) | (@as(u8, @intFromBool(f.step_skips)) << 4));
                 try self.ref(c.params);
                 try self.ref(c.body);
                 try self.frameRef(c.captured_env);
@@ -922,6 +922,7 @@ fn makeObjects(l: *Loader, held: anytype) Error!void {
                 f.preserves_values = flags & 1 != 0;
                 f.keeps_caller = flags & 2 != 0;
                 f.payload.closure.is_macro = flags & 8 != 0;
+                f.step_skips = flags & 16 != 0;
                 break :blk c;
             },
             .compiled => blk: {

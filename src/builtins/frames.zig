@@ -30,6 +30,7 @@ pub fn registerFrames(ev: *Evaluator) !void {
     _ = try ev.defineNative("%FRAME-LOCALS", &frameLocalsFn);
     function.asFunction(try ev.defineNative("%FRAME-EVAL", &frameEvalFn)).preserves_values = true;
     _ = try ev.defineNative("%KEEP-CALLER-FRAME", &keepCallerFrameFn);
+    function.asFunction(try ev.defineNative("%STEP", &stepFn)).preserves_values = true;
     _ = try ev.defineNative("%DEFINE-SYMBOL-MACRO", &defineSymbolMacroFn);
 }
 
@@ -45,6 +46,22 @@ fn defineSymbolMacroFn(p: *anyopaque, args: []const Value) Error!Value {
     const marker = try ev.heap.allocStructure(try ev.interner.intern(Evaluator.SYMBOL_MACRO_NAME), &.{args[1]});
     sym.value_cell = marker;
     return name;
+}
+
+/// `(%step thunk)`: call `thunk`, stopping at the `Step>` prompt before
+/// each call form the interpreter evaluates in it.
+fn stepFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 1) return Error.WrongArgCount;
+    if (!function.isFunction(args[0])) return ev.typeMismatch(args[0], "FUNCTION");
+    const outer = ev.stepper;
+    ev.stepper.active = true;
+    ev.stepper.pause_until = null;
+    defer {
+        ev.stepper.active = outer.active;
+        ev.stepper.pause_until = outer.pause_until;
+    }
+    return ev.callFunction(args[0], &.{});
 }
 
 /// `(%keep-caller-frame function)`: calls to `function` keep the frame

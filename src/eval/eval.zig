@@ -77,6 +77,19 @@ pub const TailCaller = struct {
     args_len: usize,
 };
 
+/// Where `step` stands. A call form being evaluated while `active` is on
+/// adds an entry with the number of calls in progress when it began and
+/// whether it was shown at the `Step>` prompt. No prompt is shown while
+/// `pause_until` names the level of a form that has yet to return.
+pub const Stepper = struct {
+    pub const Entry = struct { frames: usize, shown: bool };
+    pub const Command = enum { step, next, out, @"continue" };
+
+    active: bool = false,
+    pause_until: ?usize = null,
+    entries: std.ArrayList(Entry) = .empty,
+};
+
 /// How many of the calls one frame's tail calls replaced are kept.
 pub const KEPT_TAIL_CALLERS = 8;
 pub const GoTarget = struct { id: u64, pos: Value };
@@ -155,6 +168,12 @@ pub const Evaluator = struct {
     // the application pushes records. Fixnum zero when a native called
     // the function.
     call_form: Value = .{ .raw = 0 },
+    stepper: Stepper = .{},
+    // Set while zisp's own Lisp sources load.
+    loading_system_sources: bool = false,
+    // Whether the innermost closure call is to a function `step` does not
+    // stop inside. `eval` clears it for the form it is given.
+    in_skipped_code: bool = false,
     throw_id: u64 = 0,
     // Complete multiple-value list of the most recently evaluated form.
     // After any normal `eval` return, `values.items[0]` (or NIL when empty)
@@ -324,6 +343,7 @@ pub const Evaluator = struct {
         self.tagbody_stack.deinit(self.allocator);
         self.catch_stack.deinit(self.allocator);
         self.call_frames.deinit(self.allocator);
+        self.stepper.entries.deinit(self.allocator);
         self.tail_callers.deinit(self.allocator);
         self.tail_arguments.deinit(self.allocator);
         self.console_buffer.deinit(self.allocator);
@@ -821,6 +841,9 @@ pub const Evaluator = struct {
     /// Evaluate a form the way `eval` and the top level do: compiled
     /// first when `ext:*evaluator-mode*` is `:compile`.
     pub fn evalTopLevel(self: *Evaluator, form: Value) Error!Value {
+        const outer_skipped = self.in_skipped_code;
+        defer self.in_skipped_code = outer_skipped;
+        self.in_skipped_code = false;
         if (!self.compiling()) return self.eval(form);
         return compiler_mod.evalCompiled(self, form) catch |err| return self.signalFailure(err);
     }
@@ -1036,6 +1059,7 @@ pub const Evaluator = struct {
                 try held.push(expanded);
                 return self.eval(expanded);
             }
+            if (self.stepper.active and !self.stepSkips()) return self.stepCall(fn_v, form);
             return self.applyFunction(fn_v, form);
         }
 
@@ -1045,10 +1069,83 @@ pub const Evaluator = struct {
             const function_name = try self.cachedSymbol(&self.sym_function, "FUNCTION");
             const handler = self.lookupSpecialForm(function_name) orelse return Error.NotCallable;
             const fn_v = try handler(self, try self.heap.allocCons(head, value.NIL));
+            if (self.stepper.active and !self.stepSkips()) return self.stepCall(fn_v, form);
             return self.applyFunction(fn_v, form);
         }
 
         return Error.NotCallable;
+    }
+
+    /// Whether `step` passes over the code running: zisp's own Lisp sources
+    /// are loading, or the innermost closure call is to a function marked
+    /// `step_skips`.
+    pub fn stepSkips(self: *Evaluator) bool {
+        return self.loading_system_sources or self.in_skipped_code;
+    }
+
+    /// Apply `fn_v` the way `applyFunction` does, first showing `form` at
+    /// the `Step>` prompt and afterward its values, unless a command given
+    /// at an earlier prompt has paused the stepping.
+    fn stepCall(self: *Evaluator, fn_v: Value, form: Value) Error!Value {
+        const stepper = &self.stepper;
+        const level = stepper.entries.items.len + 1;
+        try stepper.entries.append(self.allocator, .{ .frames = self.call_frames.items.len, .shown = false });
+        defer stepper.entries.shrinkRetainingCapacity(level - 1);
+        var held = self.heap.stack.open();
+        defer held.close();
+        try held.push(fn_v);
+        if (stepper.pause_until == null) {
+            stepper.entries.items[level - 1].shown = true;
+            const command = try self.stepPrompt(form, level);
+            switch (command) {
+                .step => {},
+                .next => stepper.pause_until = level,
+                .out => stepper.pause_until = self.callerLevel(level),
+                .@"continue" => stepper.active = false,
+            }
+            if (command == .out and stepper.pause_until == null) stepper.active = false;
+        }
+        const result = try self.applyFunction(fn_v, form);
+        if (stepper.pause_until == level) stepper.pause_until = null;
+        if (!stepper.active or stepper.pause_until != null or !stepper.entries.items[level - 1].shown) return result;
+        var made = self.heap.protect();
+        defer made.close();
+        for (self.values.items) |item| try made.push(item);
+        try self.stepHook("%STEP-RESULT", &.{ try self.heap.list(made.items()), Value.fromFixnum(@intCast(level)) });
+        _ = try self.setValues(made.items());
+        return result;
+    }
+
+    /// The level of the call form that called the function the form at
+    /// `level` is in, or null when that form is not inside a call the
+    /// stepping began in.
+    fn callerLevel(self: *Evaluator, level: usize) ?usize {
+        const entries = self.stepper.entries.items;
+        const frames = entries[level - 1].frames;
+        var outer = level - 1;
+        while (outer > 0) : (outer -= 1) {
+            if (entries[outer - 1].frames < frames) return outer;
+        }
+        return null;
+    }
+
+    fn stepPrompt(self: *Evaluator, form: Value, level: usize) Error!Stepper.Command {
+        const prompt = self.env.lookupFunction(try self.interner.intern("%STEP-PROMPT")) orelse return .@"continue";
+        self.stepper.active = false;
+        defer self.stepper.active = true;
+        const answer = try self.callFunction(prompt, &.{ form, Value.fromFixnum(@intCast(level)) });
+        const names = [_][]const u8{ "STEP", "NEXT", "OUT", "CONTINUE" };
+        for (names, 0..) |name, index| {
+            if (answer.equalsRaw(try self.interner.internKeyword(name))) return @fromBackingInt(@intCast(index));
+        }
+        return .@"continue";
+    }
+
+    fn stepHook(self: *Evaluator, name: []const u8, args: []const Value) Error!void {
+        const hook = self.env.lookupFunction(try self.interner.intern(name)) orelse return;
+        self.stepper.active = false;
+        defer self.stepper.active = true;
+        _ = try self.callFunction(hook, args);
     }
 
     /// Apply `fn_v` to the values of the arguments `form` gives it.
@@ -1250,6 +1347,8 @@ pub const Evaluator = struct {
         });
         self.call_form = .{ .raw = 0 };
         defer self.popCallFrames(frame_index);
+        const outer_skipped = self.in_skipped_code;
+        defer self.in_skipped_code = outer_skipped;
 
         // A tail jump refills one region on the Lisp stack. The args
         // feeding the current call are already bound into its frame by
@@ -1266,6 +1365,7 @@ pub const Evaluator = struct {
         defer if (frame) |f| self.env.releaseFrame(f);
 
         while (true) {
+            self.in_skipped_code = asFunction(self.call_frames.items[frame_index].function).step_skips;
             self.env.top_function = cur.captured_fenv;
             if (if (frame) |f| !f.captured else false) {
                 // A tail jump leaves the previous iteration's dynamic
@@ -1338,7 +1438,7 @@ pub const Evaluator = struct {
     /// trampoline to loop on; everything else evaluates here and returns a
     /// `.value`. Closure call arguments are evaluated into `out_buf`.
     fn evalTail(self: *Evaluator, form: Value, out_buf: *stack_mod.Region) Error!TailStep {
-        if (!form.isCons()) return .{ .value = try self.eval(form) };
+        if (!form.isCons() or (self.stepper.active and !self.stepSkips())) return .{ .value = try self.eval(form) };
         const head = heap_mod.car(form);
         if (!head.isSymbol()) return .{ .value = try self.eval(form) };
         const tail = heap_mod.cdr(form);

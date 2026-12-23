@@ -69,6 +69,18 @@ test "the debugger commands run after an error two calls deep, and :abort return
     try testing.expectEqualStrings(@embedFile("lisp/debugger-commands.expected"), outcome.stdout);
 }
 
+test "step stops before each call for :step, :next, :out and :continue and shows each value" {
+    const outcome = try run("\"$0\" -q < tests/lisp/step-session.lisp");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(@embedFile("lisp/step-session.expected"), outcome.stdout);
+}
+
+test "the end of the input at the Step> prompt runs the form to the end" {
+    const outcome = try run("printf '%s\\n' '(step (+ 1 2))' | \"$0\" -q");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("* (+ 1 2)\nStep> 3\n* \n", outcome.stdout);
+}
+
 test "load from --eval reports a file error naming the file" {
     const outcome = try run("\"$0\" -q --batch --eval '(load \"nothing.lisp\")'");
     defer outcome.deinit();
