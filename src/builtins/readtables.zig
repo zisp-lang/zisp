@@ -385,6 +385,9 @@ pub fn onStream(ev: *Evaluator, given: ?Value, source: *Source) Error!Reader {
         handed_back.pending = null;
         if (outer.kind == .echo) echo_skip = width;
     }
+    // A form can end at any byte of what a pipe has ready, so the reader
+    // waits for the whole of the pipe.
+    while (try streams.fillPipe(ev, s)) {}
     source.* = Source.init(s.input[s.position..]);
     var rd = Reader.init(source, ev.heap, ev.interner);
     rd.stream = Value.fromHeapAddr(@intFromPtr(s));

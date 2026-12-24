@@ -168,7 +168,7 @@ test "Zig expressions evaluated at Zig compile time" {
 
 test "running another program" {
     const checked = try runCorpus("run-program", @embedFile("lisp/run-program.lisp"));
-    try testing.expectEqual(@as(u32, 12), checked);
+    try testing.expectEqual(@as(u32, 54), checked);
 }
 
 test "files and file streams" {

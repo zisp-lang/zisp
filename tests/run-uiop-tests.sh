@@ -18,7 +18,7 @@ ZISP="${ZISP:-$ROOT/zig-out/bin/zisp}"
 ASDF="$ROOT/vendor/asdf"
 SCRIPTS=("$@")
 if [[ ${#SCRIPTS[@]} -eq 0 ]]; then
-  SCRIPTS=(test-utilities.script test-run-program.script)
+  SCRIPTS=(test-utilities.script test-run-program.script test-run-program-unix.script)
 fi
 
 die() { echo "error: $*" >&2; exit 1; }

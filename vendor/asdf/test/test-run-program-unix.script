@@ -25,7 +25,7 @@
   (leave-test
    "This test is not meant to be run on versions of MKCL that predate 1.1.10" 0))
 
-#-(or abcl allegro clasp clisp clozure cmucl ecl lispworks mkcl sbcl)
+#-(or abcl allegro clasp clisp clozure cmucl ecl lispworks mkcl sbcl zisp)
 (leave-test "This test has never been run on your lisp and would probably fail" 0)
 
 ;;; Helpers

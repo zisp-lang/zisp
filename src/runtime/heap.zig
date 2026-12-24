@@ -239,6 +239,9 @@ pub const HeapStream = struct {
     block_depth: u32,
     /// Labels for `*print-circle*`, when it is on.
     circle: ?*circle.State,
+    /// The pipe a process stream reads from or writes to, until its end
+    /// is reached or the stream is closed, and -1 otherwise.
+    fd: i32 = -1,
 };
 
 /// A layout token as a stream records it. Text is a span of `output`.

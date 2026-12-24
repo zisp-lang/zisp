@@ -161,9 +161,9 @@ argument to pass to the internal RUN-PROGRAM"
                               specifier role))
       ((eql :output)
        (cond ((eq role :error-output)
-              #+(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl)
+              #+(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl zisp)
               :output
-              #-(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl)
+              #-(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl zisp)
               (not-implemented-error :error-output-redirect
                                      "Can't send ~a to ~a on this lisp implementation."
                                      role specifier))
@@ -274,7 +274,8 @@ MAKE-INSTANCE. Primarily, it is being made available to enable type-checking."))
       #+(and lispworks (not lispworks7+)) process
       #+mkcl (mkcl:process-id process)
       #+sbcl (sb-ext:process-pid process)
-      #-(or abcl allegro clasp clozure cmucl ecl mkcl lispworks sbcl scl)
+      #+zisp (ext:process-pid process)
+      #-(or abcl allegro clasp clozure cmucl ecl mkcl lispworks sbcl scl zisp)
       (not-implemented-error 'process-info-pid)))
 
   (defun %process-status (process-info)
@@ -283,7 +284,7 @@ MAKE-INSTANCE. Primarily, it is being made available to enable type-checking."))
         (if-let (signal-code (slot-value process-info 'signal-code))
           (values :signaled signal-code)
           (values :exited exit-code))))
-    #-(or allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl)
+    #-(or allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl zisp)
     (not-implemented-error '%process-status)
     (if-let (process (slot-value process-info 'process))
       (multiple-value-bind (status code)
@@ -327,7 +328,8 @@ MAKE-INSTANCE. Primarily, it is being made available to enable type-checking."))
                          ;; sb-ext:process-exit-code can also be
                          ;; called for stopped processes to determine
                          ;; the signal that stopped them
-                         (values status (sb-ext:process-exit-code process)))))
+                         (values status (sb-ext:process-exit-code process))))
+            #+zisp (ext:process-status process))
         (case status
           (:exited (setf (slot-value process-info 'exit-code) code))
           (:signaled (let ((%code (%signal-to-exit-code code)))
@@ -343,7 +345,8 @@ MAKE-INSTANCE. Primarily, it is being made available to enable type-checking."))
       #+abcl (sys:process-alive-p (slot-value process-info 'process))
       #+(or cmucl scl) (ext:process-alive-p (slot-value process-info 'process))
       #+sbcl (sb-ext:process-alive-p (slot-value process-info 'process))
-      #-(or abcl cmucl sbcl scl) (find (%process-status process-info)
+      #+zisp (ext:process-alive-p (slot-value process-info 'process))
+      #-(or abcl cmucl sbcl scl zisp) (find (%process-status process-info)
                                        '(:running :stopped :continued :resumed))))
 
   (defun wait-process (process-info)
@@ -361,13 +364,14 @@ might otherwise be irrevocably lost."
         (values exit-code signal-code)
         exit-code)
       (let ((process (slot-value process-info 'process)))
-        #-(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl)
+        #-(or abcl allegro clasp clozure cmucl ecl lispworks mkcl sbcl scl zisp)
         (not-implemented-error 'wait-process)
         (when process
           ;; 1- wait
           #+clozure (ccl::external-process-wait process)
           #+(or cmucl scl) (ext:process-wait process)
           #+sbcl (sb-ext:process-wait process)
+          #+zisp (ext:process-wait process)
           ;; 2- extract result
           (multiple-value-bind (exit-code signal-code)
               (progn
@@ -410,6 +414,10 @@ might otherwise be irrevocably lost."
                              (code (sb-ext:process-exit-code process)))
                          (if (eq status :signaled)
                              (values nil code)
+                             code))
+                #+zisp (multiple-value-bind (status code) (ext:process-status process)
+                         (if (eq status :signaled)
+                             (values nil code)
                              code)))
             (if signal-code
                 (let ((%exit-code (%signal-to-exit-code signal-code)))
@@ -431,7 +439,8 @@ might otherwise be irrevocably lost."
                                            signal :error-if-exited nil)
     #+(or cmucl scl) (ext:process-kill (slot-value process-info 'process) signal)
     #+sbcl (sb-ext:process-kill (slot-value process-info 'process) signal)
-    #-(or allegro clozure cmucl sbcl scl)
+    #+zisp (ext:process-kill (slot-value process-info 'process) signal)
+    #-(or allegro clozure cmucl sbcl scl zisp)
     (if-let (pid (process-info-pid process-info))
       (symbol-call :uiop :run-program
                    (format nil "kill -~a ~a" signal pid) :ignore-error-status t)))
@@ -540,7 +549,7 @@ stream. Additionally, the implementations that support streams may have
 differing behavior on how those streams are filled with data. If data is not
 periodically read from the child process and sent to the stream, the child
 could block because its output buffers are full."
-    #-(or abcl allegro clasp clozure cmucl ecl (and lispworks os-unix) mkcl sbcl scl)
+    #-(or abcl allegro clasp clozure cmucl ecl (and lispworks os-unix) mkcl sbcl scl zisp)
     (progn command keys input output error-output directory element-type external-format
            if-input-does-not-exist if-output-exists if-error-output-exists ;; ignore
            (not-implemented-error 'launch-program))
@@ -567,7 +576,7 @@ could block because its output buffers are full."
                      (list input output error-output)))
       (parameter-error "~S: Streams passed as I/O parameters need to be (synonymous with) file streams on this lisp"
                        'launch-program))
-    #+(or abcl allegro clasp clozure cmucl ecl (and lispworks os-unix) mkcl sbcl scl)
+    #+(or abcl allegro clasp clozure cmucl ecl (and lispworks os-unix) mkcl sbcl scl zisp)
     (nest
      (progn ;; see comments for these functions
        (%handle-if-does-not-exist input if-input-does-not-exist)
@@ -612,7 +621,7 @@ could block because its output buffers are full."
               (list
                #+allegro (escape-windows-command command)
                #-allegro command)))))
-     #+(or abcl (and allegro os-unix) clasp clozure cmucl ecl mkcl sbcl)
+     #+(or abcl (and allegro os-unix) clasp clozure cmucl ecl mkcl sbcl zisp)
      (let ((program (car command))
            #-allegro (arguments (cdr command))))
      #+(and (or clasp ecl sbcl) os-windows)
@@ -622,7 +631,7 @@ could block because its output buffers are full."
              (values (list arguments) nil)))
      #-(or allegro mkcl sbcl) (with-current-directory (directory))
      (multiple-value-bind
-       #+(or abcl clozure cmucl sbcl scl) (process)
+       #+(or abcl clozure cmucl sbcl scl zisp) (process)
        #+allegro (in-or-io out-or-err err-or-pid pid-or-nil)
        #+(or clasp ecl) (stream code process)
        #+lispworks (io-or-pid err-or-nil #-lispworks7+ pid-or-nil)
@@ -641,7 +650,8 @@ could block because its output buffers are full."
            #+lispworks ,@'('system:run-shell-command `("/usr/bin/env" ,@command)) ; full path needed
            #+mkcl 'mk-ext:run-program
            #+sbcl 'sb-ext:run-program
-           #+(or abcl clasp clozure cmucl ecl mkcl sbcl) ,@'(program arguments)
+           #+zisp 'ext:run-program
+           #+(or abcl clasp clozure cmucl ecl mkcl sbcl zisp) ,@'(program arguments)
            #+(and (or clasp ecl sbcl) os-windows) ,@'(:escape-arguments escape-arguments)
            :input input :if-input-does-not-exist :error
            :output output :if-output-exists :append
@@ -653,6 +663,7 @@ could block because its output buffers are full."
                          #+os-windows ,@'(:show-window (if interactive nil :hide)))
            #+lispworks ,@'(:save-exit-status t)
            #+mkcl ,@'(:directory (native-namestring directory))
+           #+zisp ,@'(:search t :directory (or directory (getcwd)))
            #-sbcl keys ;; on SBCL, don't pass :directory nil but remove it from the keys
            #+sbcl ,@'(:search t (if directory keys (remove-plist-key :directory keys)))))
      (labels ((prop (key value) (setf (slot-value process-info key) value)))
@@ -672,7 +683,7 @@ could block because its output buffers are full."
             (3 (prop 'bidir-stream in-or-io)))
           (when (eq error-output :stream)
             (prop 'error-output-stream out-or-err))))
-       #+(or abcl clozure cmucl sbcl scl)
+       #+(or abcl clozure cmucl sbcl scl zisp)
        (progn
          (prop 'process process)
          (when (eq input :stream)
@@ -682,6 +693,7 @@ could block because its output buffers are full."
             #+clozure (ccl:external-process-input-stream)
             #+(or cmucl scl) (ext:process-input)
             #+sbcl (sb-ext:process-input)
+            #+zisp (ext:process-input)
             process))
          (when (eq output :stream)
            (nest
@@ -690,6 +702,7 @@ could block because its output buffers are full."
             #+clozure (ccl:external-process-output-stream)
             #+(or cmucl scl) (ext:process-output)
             #+sbcl (sb-ext:process-output)
+            #+zisp (ext:process-output)
             process))
          (when (eq error-output :stream)
            (nest
@@ -698,6 +711,7 @@ could block because its output buffers are full."
             #+clozure (ccl:external-process-error-stream)
             #+(or cmucl scl) (ext:process-error)
             #+sbcl (sb-ext:process-error)
+            #+zisp (ext:process-error)
             process)))
        #+(or clasp ecl mkcl)
        (let ((mode (+ (if (eq input :stream) 1 0) (if (eq output :stream) 2 0))))

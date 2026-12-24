@@ -143,41 +143,143 @@ of strings.")
   "The value of the environment variable NAME, or NIL when it is unset."
   (%getenv name))
 
-(defstruct (process (:constructor %make-process (exit-code output error))
+(defstruct (process (:constructor %make-process (pid input output error copies))
                     (:copier nil))
-  "A program run-program ran: its exit code, and its output and error
-output when they were asked for as :stream."
-  (exit-code nil :read-only t)
-  (output nil :read-only t)
-  (error nil :read-only t))
+  "A program run-program started: its process id, how it ended, and the
+streams that were asked for as :stream."
+  (pid nil :read-only t)
+  (input nil :read-only t)
+  (output nil)
+  (error nil)
+  (ending :running)
+  (code nil)
+  (copies nil))
 
 (defun %deliver-process-text (text destination)
   "Send TEXT where DESTINATION says, returning the stream run-program
 keeps for :stream."
-  (cond ((null destination) nil)
-        ((eq destination :stream) (make-string-input-stream text))
+  (cond ((eq destination :stream) (make-string-input-stream text))
         ((eq destination t) (write-string text *standard-output*) nil)
-        (t (write-string text destination) nil)))
+        ((streamp destination) (write-string text destination) nil)))
 
-(defun run-program (program arguments &key search output error directory)
-  "Run PROGRAM with the list of strings ARGUMENTS in DIRECTORY, wait for
-it, and return a process holding its exit code. OUTPUT and ERROR say
-where its standard output and standard error go: NIL discards them, T
-writes them to *standard-output*, a stream receives them, and :stream
-keeps them as a string input stream. With SEARCH true, a PROGRAM name
-with no slash is looked up in PATH."
+(defun %note-ending (process ending &optional code)
+  (when ending
+    (setf (process-ending process) ending
+          (process-code process) code)))
+
+(defun process-status (process)
+  "How PROCESS stands: :running, or :exited and its exit code, or
+:signaled and the number of the signal that ended it."
+  (when (eq (process-ending process) :running)
+    (multiple-value-call #'%note-ending process (%process-poll (process-pid process))))
+  (if (eq (process-ending process) :running)
+      :running
+      (values (process-ending process) (process-code process))))
+
+(defun process-alive-p (process)
+  "True while PROCESS runs."
+  (eq (process-status process) :running))
+
+(defun process-exit-code (process)
+  "The exit code of PROCESS, 128 plus the signal number when a signal
+ended it, or NIL while it runs."
+  (multiple-value-bind (ending code) (process-status process)
+    (case ending
+      (:exited code)
+      (:signaled (+ 128 code)))))
+
+(defun process-wait (process)
+  "Wait for PROCESS to end and return its exit code. What is left of its
+input is sent to it first, and its output and error output go to the
+streams that receive them."
+  (let ((copies (process-copies process)))
+    (when copies
+      (setf (process-copies process) nil)
+      (destructuring-bind (input-fd text output-fd output error-fd error) copies
+        (multiple-value-bind (output-text error-text) (%process-pump input-fd text output-fd error-fd)
+          (when output-fd
+            (let ((stream (%deliver-process-text output-text output)))
+              (when stream (setf (process-output process) stream))))
+          (when error-fd
+            (let ((stream (%deliver-process-text error-text error)))
+              (when stream (setf (process-error process) stream))))))))
+  (when (eq (process-ending process) :running)
+    (multiple-value-call #'%note-ending process (%process-reap (process-pid process))))
+  (process-exit-code process))
+
+(defun process-kill (process &optional (signal 15))
+  "Send PROCESS the signal numbered SIGNAL, 15 to ask it to end unless
+another is given. NIL when it has already ended."
+  (and (process-alive-p process)
+       (%process-kill (process-pid process) signal)))
+
+(defun process-close (process)
+  "Close the streams of PROCESS."
+  (dolist (stream (list (process-input process) (process-output process) (process-error process)))
+    (when stream (close stream)))
+  nil)
+
+(defun %stream-text (stream)
+  (with-output-to-string (text)
+    (loop for c = (read-char stream nil) while c do (write-char c text))))
+
+(defun %redirect-spec (destination)
+  "What %process-launch attaches a stream of the program to."
+  (cond ((null destination) nil)
+        ((or (stringp destination) (pathnamep destination))
+         (namestring (merge-pathnames destination)))
+        ((eq destination :output) :output)
+        (t :pipe)))
+
+(defun run-program (program arguments &key search input output error directory (wait t))
+  "Run PROGRAM with the list of strings ARGUMENTS in DIRECTORY and return
+a process. With WAIT true, the default, wait for it to end first.
+
+INPUT says what the program reads: NIL reads nothing, a stream or T,
+for *standard-input*, is read to its end and sent to it, a file name
+names the file it reads, and :stream, with WAIT false, makes a stream
+in process-input that writes to it. OUTPUT and ERROR say where its
+standard output and standard error go: NIL discards them, T writes them
+to *standard-output*, a stream receives them once process-wait runs, a
+file name names a file they are added to the end of, and :stream keeps
+them in process-output and process-error, for reading as the program
+writes them when WAIT is false. ERROR can also be :output, to send
+standard error where standard output goes. With SEARCH true, a PROGRAM
+name with no slash is looked up in PATH."
   (dolist (destination (list output error))
-    (unless (or (member destination '(nil t :stream)) (streamp destination))
-      (error 'type-error :datum destination :expected-type '(or (member nil t :stream) stream))))
+    (unless (or (member destination '(nil t :stream :output)) (streamp destination)
+                (stringp destination) (pathnamep destination))
+      (error 'type-error :datum destination
+                         :expected-type '(or (member nil t :stream) stream string pathname))))
+  (when (eq output :output)
+    (error 'type-error :datum output :expected-type '(or (member nil t :stream) stream string pathname)))
+  (unless (or (member input '(nil t :stream)) (streamp input) (stringp input) (pathnamep input))
+    (error 'type-error :datum input :expected-type '(or (member nil t :stream) stream string pathname)))
+  (when (and wait (eq input :stream))
+    (error "run-program cannot wait for a program whose input is a stream to write to."))
   (let* ((name (namestring program))
-         (path (if (or search (find #\/ name)) name (concatenate 'string "./" name))))
-    (multiple-value-bind (code output-text error-text)
-        (%run-program path arguments (if directory (namestring (merge-pathnames directory)) "."))
-      (unless code
-        (error "The program ~A did not start: ~A" name error-text))
-      (%make-process code
-                     (%deliver-process-text output-text output)
-                     (%deliver-process-text error-text error)))))
+         (path (if (or search (find #\/ name)) name (concatenate 'string "./" name)))
+         (text (cond ((eq input t) (%stream-text *standard-input*))
+                     ((streamp input) (%stream-text input)))))
+    (multiple-value-bind (pid input-fd output-fd error-fd)
+        (%process-launch path arguments
+                         (if directory (namestring (merge-pathnames directory)) ".")
+                         (%redirect-spec input) (%redirect-spec output) (%redirect-spec error))
+      (unless pid
+        (error "The program ~A did not start: ~A" name input-fd))
+      (flet ((piped (destination fd direction)
+               (and fd (not wait) (eq destination :stream) (%make-pipe-stream fd direction))))
+        (let* ((input-stream (piped input input-fd :output))
+               (output-stream (piped output output-fd :input))
+               (error-stream (piped error error-fd :input))
+               (copies (list (and (not input-stream) input-fd) text
+                             (and (not output-stream) output-fd) output
+                             (and (not error-stream) error-fd) error))
+               (process (%make-process pid input-stream output-stream error-stream
+                                       (and (or (first copies) (third copies) (fifth copies))
+                                            copies))))
+          (when wait (process-wait process))
+          process)))))
 
 (defun ed (&optional x)
   "Run the editor VISUAL or EDITOR names on the file X designates, or

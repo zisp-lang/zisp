@@ -16,6 +16,7 @@ const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const pathnames = @import("pathnames.zig");
 const fs = @import("fs.zig");
+const pipes = @import("pipes.zig");
 const bignum = @import("../runtime/bignum.zig");
 const readtables = @import("readtables.zig");
 const interrupt = @import("../runtime/interrupt.zig");
@@ -584,6 +585,13 @@ fn closeFn(p: *anyopaque, args: []const Value) Error!Value {
     const s = try expectStream(ev, args[0]);
     if (!s.is_open) return value.NIL;
     s.is_open = false;
+    if (s.fd >= 0) {
+        const fd = s.fd;
+        defer pipes.close(fd);
+        s.fd = -1;
+        if (writes(s) and !abort) pipes.writeAll(fd, s.output.items) catch return pipeWriteFailed(ev, s);
+        return value.T;
+    }
     if (!fs.available or s.kind != .file) return value.T;
     // Translating a logical pathname allocates, which can move the stream.
     var held = ev.heap.protect();
@@ -646,7 +654,9 @@ fn flushStreamFn(p: *anyopaque, args: []const Value) Error!Value {
         const out = try consoleWriter(ev, s);
         out.flush() catch return Error.WriteFailed;
     }
-    if (fs.available and s.kind == .file and s.is_open and writes(s)) {
+    if (s.fd >= 0) {
+        try flushPipe(ev, s, s.fd);
+    } else if (fs.available and s.kind == .file and s.is_open and writes(s)) {
         try writeBack(ev, Value.fromHeapAddr(@intFromPtr(s)));
     }
     return value.NIL;
@@ -874,6 +884,75 @@ fn consoleDrained(ev: *Evaluator, s: *Stream) bool {
         s.pending == null and s.position >= s.input.len;
 }
 
+/// Add what the pipe under `s` has ready to what `s` has left to read,
+/// waiting until there is something. A character whose bytes arrive in
+/// two reads is read whole. False at the end of the pipe, which closes
+/// it.
+pub fn fillPipe(ev: *Evaluator, s: *Stream) Error!bool {
+    if (s.fd < 0) return false;
+    const fd = s.fd;
+    var chunk: [16384]u8 = undefined;
+    var got = pipes.readSome(fd, &chunk) catch return Error.FileError;
+    if (got == 0) {
+        pipes.close(fd);
+        s.fd = -1;
+        return false;
+    }
+    while (got < chunk.len and partialCharacter(chunk[0..got]) > 0) {
+        const more = pipes.readSome(fd, chunk[got..]) catch return Error.FileError;
+        if (more == 0) break;
+        got += more;
+    }
+    const rest = s.input[s.position..];
+    const grown = try ev.heap.allocator.alloc(u8, rest.len + got);
+    @memcpy(grown[0..rest.len], rest);
+    @memcpy(grown[rest.len..], chunk[0..got]);
+    ev.heap.allocator.free(s.input);
+    s.input = grown;
+    s.position = 0;
+    return true;
+}
+
+/// How many bytes at the end of `bytes` begin a UTF-8 character that
+/// the bytes do not finish.
+fn partialCharacter(bytes: []const u8) usize {
+    var back: usize = 1;
+    while (back <= @min(3, bytes.len)) : (back += 1) {
+        const byte = bytes[bytes.len - back];
+        if (byte & 0xC0 == 0x80) continue;
+        const width = std.unicode.utf8ByteSequenceLength(byte) catch return 0;
+        return if (width > back) back else 0;
+    }
+    return 0;
+}
+
+/// Whether a pipe stream has used all it holds and can read more.
+fn pipeDrained(s: *Stream) bool {
+    return s.fd >= 0 and s.direction == .input and s.pending == null and s.position >= s.input.len;
+}
+
+/// Read more into a console or pipe stream that has used all it holds.
+fn refill(ev: *Evaluator, s: *Stream) Error!void {
+    if (consoleDrained(ev, s)) _ = try fillConsole(ev, s);
+    if (pipeDrained(s)) _ = try fillPipe(ev, s);
+}
+
+/// Write what a pipe output stream holds to its pipe.
+fn flushPipe(ev: *Evaluator, s: *Stream, fd: i32) Error!void {
+    pipes.writeAll(fd, s.output.items) catch return pipeWriteFailed(ev, s);
+    s.output.clearRetainingCapacity();
+    s.write_position = 0;
+}
+
+fn pipeWriteFailed(ev: *Evaluator, s: *Stream) Error {
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(Value.fromHeapAddr(@intFromPtr(s)));
+    ev.noteReport("The program reading ~S has closed its input.", held.items());
+    ev.error_stream = held.items()[0];
+    return Error.NoOutputStream;
+}
+
 /// The next character, decoding the stream's external format. Null at the
 /// end of the input.
 fn nextChar(ev: *Evaluator, s: *Stream) Error!?u21 {
@@ -1009,7 +1088,7 @@ fn readChar(ev: *Evaluator, s: *Stream) Error!?u21 {
         },
         else => {
             try expectCharacters(ev, s, "input");
-            if (consoleDrained(ev, s)) _ = try fillConsole(ev, s);
+            try refill(ev, s);
             syncRead(s);
             defer syncWrite(s);
             return nextChar(ev, s);
@@ -1032,7 +1111,7 @@ fn peekChar(ev: *Evaluator, s: *Stream) Error!?u21 {
         },
         else => {
             try expectCharacters(ev, s, "input");
-            if (consoleDrained(ev, s)) _ = try fillConsole(ev, s);
+            try refill(ev, s);
             syncRead(s);
             const before = s.position;
             const pending = s.pending;
@@ -1406,6 +1485,7 @@ fn listenFn(p: *anyopaque, args: []const Value) Error!Value {
     const s = try streamOf(ev, if (args.len == 1) args[0] else null, .input);
     if (s.kind == .console) return value.NIL;
     try expectInput(s);
+    if (pipeDrained(s) and pipes.ready(s.fd)) _ = try fillPipe(ev, s);
     return boolv(s.pending != null or s.position < s.input.len);
 }
 
