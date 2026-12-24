@@ -154,3 +154,10 @@
   (error () t))
 (handler-case (progn (macroexpand-1 '(defstruct (corpus-bad (:type list) (:include corpus-list-point-missing)) a)) nil)
   (error () t))
+
+;; Linux and macOS are both Unix.
+(and (member :unix *features*) t)
+
+;; A run with no script has no command-line arguments.
+(and (eq (nth-value 1 (find-symbol "*COMMAND-LINE-ARGUMENTS*" "EXT")) :external)
+     (null ext:*command-line-arguments*))

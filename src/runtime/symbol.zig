@@ -40,7 +40,7 @@ const EXTENSION_NAMES = [_][]const u8{
     "*GC-NURSERY-BYTES*",  "CONDITIONP",       "FIND-CONDITION-CLASS",
     "CONDITION-TYPE-NAME", "POSIX-GETENV",     "RUN-PROGRAM",
     "PROCESS",             "PROCESS-P",        "PROCESS-EXIT-CODE",
-    "PROCESS-OUTPUT",      "PROCESS-ERROR",
+    "PROCESS-OUTPUT",      "PROCESS-ERROR",    "*COMMAND-LINE-ARGUMENTS*",
 };
 
 /// Narrow a registry result whose non-allocation failures are impossible

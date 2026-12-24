@@ -44,3 +44,20 @@
   (and (typep (read-from-string "1.5e-50") 'double-float)
        (typep (read-from-string "1.5") 'double-float)
        (typep (read-from-string "1.5f0") 'single-float)))
+
+;; A package prefix the reader cannot resolve names what it could not find.
+(flet ((report (text)
+         (handler-case (progn (read-from-string text) nil)
+           (reader-error (condition) (princ-to-string condition)))))
+  (unless (find-package "CORPUS-PREFIXED")
+    (make-package "CORPUS-PREFIXED" :use nil))
+  (intern "INSIDE" "CORPUS-PREFIXED")
+  (and (equal (report "corpus-no-such-package:a")
+              "The package CORPUS-NO-SUCH-PACKAGE does not exist.")
+       (equal (report "corpus-prefixed:absent")
+              "The symbol ABSENT is not in the package CORPUS-PREFIXED.")
+       (equal (report "corpus-prefixed:inside")
+              "The symbol INSIDE is not external in the package CORPUS-PREFIXED.")
+       (search "Error on the stream"
+               (report (concatenate 'string (make-string 300 :initial-element #\p) ":a")))
+       t))

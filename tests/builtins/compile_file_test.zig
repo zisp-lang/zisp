@@ -995,3 +995,25 @@ test "load signals a type error for an external format it does not know" {
     defer testing.allocator.free(form);
     try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
 }
+
+test "every form a compilation keeps for load time stays pinned, expansions of expansions included" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var load_forms: std.ArrayList(Value) = .empty;
+    defer load_forms.deinit(testing.allocator);
+    const pin_mark = fx.ev.pinMark();
+    defer fx.ev.unpinTo(pin_mark);
+
+    try zisp.builtins.system.compileSource(&fx.ev,
+        \\(defmacro one () (list 'list 1))
+        \\(defmacro both () (list 'progn (list 'one) (list 'one)))
+        \\(both)
+    , &load_forms);
+
+    try testing.expectEqual(@as(usize, 4), load_forms.items.len);
+    for (load_forms.items) |kept| {
+        var pinned = false;
+        for (fx.ev.pinned.items) |held| pinned = pinned or held.equalsRaw(kept);
+        try testing.expect(pinned);
+    }
+}

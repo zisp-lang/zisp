@@ -116,11 +116,24 @@ pub fn failure(err: reader_mod.ReaderError) Error {
     };
 }
 
-/// `failure`, recording the stream that was being read for the condition
-/// that stands for it. A reader with no stream of its own is given one
-/// over its text.
-fn failureOf(ev: *Evaluator, rd: *Reader, err: reader_mod.ReaderError) Error {
+/// `failure`, recording the package or symbol a prefix named that the
+/// read could not find as the report of the condition that stands for it.
+pub fn failureIn(ev: *Evaluator, rd: *const Reader, err: reader_mod.ReaderError) Error {
     const native = failure(err);
+    if (rd.missingReport()) |text| {
+        var held = ev.heap.protect();
+        defer held.close();
+        held.push(try ev.heap.allocString(text)) catch |e| return e;
+        ev.noteReport("~A", held.items());
+    }
+    return native;
+}
+
+/// `failureIn`, recording the stream that was being read for the
+/// condition that stands for it. A reader with no stream of its own is
+/// given one over its text.
+fn failureOf(ev: *Evaluator, rd: *Reader, err: reader_mod.ReaderError) Error {
+    const native = failureIn(ev, rd, err);
     if (native != Error.EndOfFile and native != Error.ReaderError) return native;
     const stream = rd.stream orelse hostOpenStream(@ptrCast(ev), rd.source.src) catch |e| return e;
     ev.error_stream = stream;

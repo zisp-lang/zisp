@@ -135,6 +135,10 @@ in PACKAGE when it is given, and those in any package otherwise."
         (error "The editor ~A did not start: ~A" (car words) reason)))
     nil))
 
+(defvar *command-line-arguments* nil
+  "The arguments that follow the script on zisp's command line, as a list
+of strings.")
+
 (defun posix-getenv (name)
   "The value of the environment variable NAME, or NIL when it is unset."
   (%getenv name))

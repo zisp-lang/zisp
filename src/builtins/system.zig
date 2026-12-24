@@ -57,20 +57,22 @@ pub fn registerSystem(ev: *Evaluator) !void {
 }
 
 fn installFeatures(ev: *Evaluator) !void {
-    const os_feature = switch (builtin.os.tag) {
-        .linux => "LINUX",
-        .macos => "DARWIN",
-        else => "UNIX",
+    const os_features: []const []const u8 = switch (builtin.os.tag) {
+        .linux => &.{ "UNIX", "LINUX" },
+        .macos => &.{ "UNIX", "DARWIN" },
+        else => &.{"UNIX"},
     };
     const arch_feature = switch (builtin.cpu.arch) {
         .x86_64 => "X86-64",
         .aarch64 => "ARM64",
         else => "UNKNOWN-ARCH",
     };
-    const names = [_][]const u8{ "ZISP", "ANSI-CL", "COMMON-LISP", os_feature, arch_feature };
+    const names = [_][]const u8{ "ZISP", "ANSI-CL", "COMMON-LISP" };
 
     var builder = ev.heap.listBuilder();
     for (names) |name| try builder.append(try ev.interner.internKeyword(name));
+    for (os_features) |name| try builder.append(try ev.interner.internKeyword(name));
+    try builder.append(try ev.interner.internKeyword(arch_feature));
     const list = builder.finish();
     const features = try ev.interner.intern("*FEATURES*");
     symbol_mod.symbol(features).value_cell = list;
@@ -451,7 +453,7 @@ fn evalForms(ev: *Evaluator, rd: *reader_mod.Reader, print: bool) Error!void {
         // holds a value, which is what makes a collection safe here.
         try collect_mod.maybeCollect(ev);
         readtables.install(ev, rd);
-        const form = rd.read() catch |e| return readtables.failure(e);
+        const form = rd.read() catch |e| return readtables.failureIn(ev, rd, e);
         const f = form orelse break;
         // The form is fresh structure nothing else holds.
         var held = ev.heap.protect();
@@ -471,18 +473,18 @@ fn evalForms(ev: *Evaluator, rd: *reader_mod.Reader, print: bool) Error!void {
 /// rules. `ctt` is compile-time-too mode. Forms destined for load time are
 /// appended to `out`; compile-time evaluation happens immediately.
 pub fn compileToplevel(ev: *Evaluator, form: Value, ctt: bool, out: *std.ArrayList(Value)) Error!void {
-    // The forms collected for the fasl, and the one in hand, are held
-    // through the evaluation that compiling does. `out` is a Zig list, so
-    // a pin is what keeps its contents from being reclaimed.
+    // The form in hand is held through the evaluation compiling does, in a
+    // pin of its own: the forms `keepForLoad` pins after it stay pinned.
+    const slot = ev.pinMark();
     try ev.pin(form);
-    defer ev.unpin();
+    defer ev.pinned.items[slot] = value.NIL;
     // Forms are compiled as they are processed, so a definition the rest
     // of the file depends on while it is being compiled is made now too.
     if (definesAtCompileTime(form)) _ = try ev.eval(form);
     var f = form;
     while (try ev.macroexpand1(f)) |expanded| {
         f = expanded;
-        ev.repin(f);
+        ev.pinned.items[slot] = f;
     }
 
     if (f.isCons() and heap.car(f).isSymbol()) {
@@ -582,7 +584,7 @@ pub fn compileSourceNamed(ev: *Evaluator, source: []const u8, file: []const u8, 
     var rd = reader_mod.Reader.initFull(&text, ev.heap, ev.interner, try ev.sourcePositions(), try ev.keepSourceName(file));
     while (true) {
         readtables.install(ev, &rd);
-        const form = rd.read() catch |e| return readtables.failure(e);
+        const form = rd.read() catch |e| return readtables.failureIn(ev, &rd, e);
         const f = form orelse break;
         try compileToplevel(ev, f, false, out);
     }

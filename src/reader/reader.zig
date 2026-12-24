@@ -156,6 +156,10 @@ pub const Reader = struct {
     /// expression is read.
     keyword_symbols: bool = false,
     last_error_pos: ?SourcePosition = null,
+    /// What the last failing `read` could not find, as a sentence, when it
+    /// failed on a package prefix.
+    missing_buffer: [256]u8 = undefined,
+    missing_len: usize = 0,
     /// This read's region, which holds its readtable and stream.
     region: ?*stack_mod.Region = null,
     /// The region whose first slot holds the `#n=` labels: this read's,
@@ -187,6 +191,19 @@ pub const Reader = struct {
     /// Where the last failing `read` stopped, or null after a success.
     pub fn lastErrorPos(self: *const Reader) ?SourcePosition {
         return self.last_error_pos;
+    }
+
+    /// The sentence naming the package or symbol the last failing `read`
+    /// could not find, or null when it failed for another reason.
+    pub fn missingReport(self: *const Reader) ?[]const u8 {
+        if (self.missing_len == 0) return null;
+        return self.missing_buffer[0..self.missing_len];
+    }
+
+    fn failMissing(self: *Reader, p: Position, err: Error, comptime fmt: []const u8, args: anytype) Error {
+        const text = std.fmt.bufPrint(&self.missing_buffer, fmt, args) catch "";
+        self.missing_len = text.len;
+        return self.failAt(p, err);
     }
 
     /// Fail at the start of the object being read.
@@ -270,6 +287,7 @@ pub const Reader = struct {
     /// part of.
     fn enterWith(self: *Reader, comptime body: anytype, arg: anytype) ReturnOf(body) {
         self.last_error_pos = null;
+        self.missing_len = 0;
         var region = self.heap.protect();
         defer region.close();
         try region.push(value.NIL);
@@ -642,10 +660,12 @@ pub const Reader = struct {
         const package_name = try self.foldName(chars[0..first], case);
         defer self.allocator().free(package_name);
         const pkg = self.interner.registry.find(package_name) orelse
-            return self.failAt(start, Error.NoSuchPackage);
+            return self.failMissing(start, Error.NoSuchPackage, "The package {s} does not exist.", .{package_name});
         if (double) return self.interner.internIn(pkg, name);
-        const found = pkg.findSymbol(name) orelse return self.failAt(start, Error.SymbolNotExternal);
-        if (found.status != .external) return self.failAt(start, Error.SymbolNotExternal);
+        const found = pkg.findSymbol(name) orelse
+            return self.failMissing(start, Error.SymbolNotExternal, "The symbol {s} is not in the package {s}.", .{ name, pkg.name });
+        if (found.status != .external)
+            return self.failMissing(start, Error.SymbolNotExternal, "The symbol {s} is not external in the package {s}.", .{ name, pkg.name });
         return found.sym;
     }
 

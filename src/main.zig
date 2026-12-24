@@ -141,7 +141,7 @@ fn bindCommandLineArgs(repl: *zisp.repl.Repl, script_args: []const []const u8) !
         try builder.append(try repl.ev.heap.allocString(arg));
     }
     const list = builder.finish();
-    const sym = try repl.ev.interner.intern("*COMMAND-LINE-ARGUMENTS*");
+    const sym = try repl.ev.interner.internIn(repl.ev.interner.ext, "*COMMAND-LINE-ARGUMENTS*");
     zisp.symbol.symbol(sym).value_cell = list;
 }
 

@@ -699,7 +699,7 @@ fn readOneForm(ev: *Evaluator, source: []const u8) Error!Value {
     var text = reader_mod.Source.init(source);
     var rd = reader_mod.Reader.init(&text, ev.heap, ev.interner);
     readtables.install(ev, &rd);
-    const form = rd.read() catch |e| return readtables.failure(e);
+    const form = rd.read() catch |e| return readtables.failureIn(ev, &rd, e);
     return form orelse Error.EndOfFile;
 }
 

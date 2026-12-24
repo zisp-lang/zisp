@@ -253,7 +253,7 @@ test "format directives corpus" {
 
 test "reader syntax corpus" {
     const checked = try runCorpus("reader-syntax", @embedFile("lisp/reader-syntax-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 28), checked);
+    try testing.expectEqual(@as(u32, 29), checked);
 }
 
 test "reader macros corpus" {
@@ -268,7 +268,7 @@ test "pretty printer corpus" {
 
 test "environment corpus" {
     const checked = try runCorpus("environment", @embedFile("lisp/environment-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 53), checked);
+    try testing.expectEqual(@as(u32, 55), checked);
 }
 
 test "stack exhaustion corpus" {

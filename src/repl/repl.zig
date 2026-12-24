@@ -235,7 +235,7 @@ pub const Repl = struct {
         while (true) {
             try collect_mod.maybeCollect(&self.ev);
             readtables.install(&self.ev, &rd);
-            const form = rd.read() catch |e| return readtables.failure(e);
+            const form = rd.read() catch |e| return readtables.failureIn(&self.ev, &rd, e);
             const f = form orelse break;
             self.rotateInput(f);
             const result = try self.ev.evalTopLevel(f);
