@@ -139,6 +139,42 @@ in PACKAGE when it is given, and those in any package otherwise."
   "The value of the environment variable NAME, or NIL when it is unset."
   (%getenv name))
 
+(defstruct (process (:constructor %make-process (exit-code output error))
+                    (:copier nil))
+  "A program run-program ran: its exit code, and its output and error
+output when they were asked for as :stream."
+  (exit-code nil :read-only t)
+  (output nil :read-only t)
+  (error nil :read-only t))
+
+(defun %deliver-process-text (text destination)
+  "Send TEXT where DESTINATION says, returning the stream run-program
+keeps for :stream."
+  (cond ((null destination) nil)
+        ((eq destination :stream) (make-string-input-stream text))
+        ((eq destination t) (write-string text *standard-output*) nil)
+        (t (write-string text destination) nil)))
+
+(defun run-program (program arguments &key search output error directory)
+  "Run PROGRAM with the list of strings ARGUMENTS in DIRECTORY, wait for
+it, and return a process holding its exit code. OUTPUT and ERROR say
+where its standard output and standard error go: NIL discards them, T
+writes them to *standard-output*, a stream receives them, and :stream
+keeps them as a string input stream. With SEARCH true, a PROGRAM name
+with no slash is looked up in PATH."
+  (dolist (destination (list output error))
+    (unless (or (member destination '(nil t :stream)) (streamp destination))
+      (error 'type-error :datum destination :expected-type '(or (member nil t :stream) stream))))
+  (let* ((name (namestring program))
+         (path (if (or search (find #\/ name)) name (concatenate 'string "./" name))))
+    (multiple-value-bind (code output-text error-text)
+        (%run-program path arguments (if directory (namestring (merge-pathnames directory)) "."))
+      (unless code
+        (error "The program ~A did not start: ~A" name error-text))
+      (%make-process code
+                     (%deliver-process-text output-text output)
+                     (%deliver-process-text error-text error)))))
+
 (defun ed (&optional x)
   "Run the editor VISUAL or EDITOR names on the file X designates, or
 with no file when X is NIL."

@@ -38,7 +38,9 @@ const EXTENSION_NAMES = [_][]const u8{
     "UNICODE-UPCASE",      "UNICODE-DOWNCASE", "UNICODE-CAPITALIZE",
     "*GC-MAJOR-FLOOR*",    "*GC-VERBOSE*",     "*GC-TRIGGER*",
     "*GC-NURSERY-BYTES*",  "CONDITIONP",       "FIND-CONDITION-CLASS",
-    "CONDITION-TYPE-NAME", "POSIX-GETENV",
+    "CONDITION-TYPE-NAME", "POSIX-GETENV",     "RUN-PROGRAM",
+    "PROCESS",             "PROCESS-P",        "PROCESS-EXIT-CODE",
+    "PROCESS-OUTPUT",      "PROCESS-ERROR",
 };
 
 /// Narrow a registry result whose non-allocation failures are impossible
