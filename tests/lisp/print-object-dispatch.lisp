@@ -89,3 +89,7 @@
   (defmethod describe-object ((x described) stream) (write-string "custom description" stream))
   (equal (with-output-to-string (s) (describe (make-instance 'described) s)) "custom description"))
 (numberp (search "is of type" (with-output-to-string (s) (describe 5 s))))
+(progn
+  (defstruct described-point x y)
+  (equal (with-output-to-string (s) (describe (make-described-point :x 1) s))
+         (format nil "#S(DESCRIBED-POINT :X 1 :Y NIL) is a structure of type DESCRIBED-POINT.~%  X = 1~%  Y = NIL~%")))

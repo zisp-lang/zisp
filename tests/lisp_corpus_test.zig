@@ -393,5 +393,5 @@ test "validate-superclass corpus" {
 
 test "print-object dispatch corpus" {
     const checked = try runCorpus("print-object", @embedFile("lisp/print-object-dispatch.lisp"));
-    try testing.expectEqual(@as(u32, 22), checked);
+    try testing.expectEqual(@as(u32, 23), checked);
 }
