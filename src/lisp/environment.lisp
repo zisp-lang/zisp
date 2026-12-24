@@ -135,6 +135,10 @@ in PACKAGE when it is given, and those in any package otherwise."
         (error "The editor ~A did not start: ~A" (car words) reason)))
     nil))
 
+(defun posix-getenv (name)
+  "The value of the environment variable NAME, or NIL when it is unset."
+  (%getenv name))
+
 (defun ed (&optional x)
   "Run the editor VISUAL or EDITOR names on the file X designates, or
 with no file when X is NIL."

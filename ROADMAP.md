@@ -602,7 +602,7 @@ The Common Lisp Object System. Large, but mostly implementable in Lisp once the 
   - [x] 7.5.2. `describe`, `describe-object`
   - [x] 7.5.3. `describe` of a structure instance lists each slot with its value, as it does for a CLOS instance. Acceptance: `(describe (make-s :a 1))` after `(defstruct s a)` prints a line with `A` and `1`
 - [ ] 7.6. Loading libraries with ASDF and Quicklisp
-  - [ ] 7.6.1. A function returns the value of an environment variable, or NIL when it is unset. Acceptance: a test run with a variable set reads its value, and reads NIL for an unset one
+  - [x] 7.6.1. A function returns the value of an environment variable, or NIL when it is unset. Acceptance: a test run with a variable set reads its value, and reads NIL for an unset one
   - [ ] 7.6.2. A function runs another program with arguments, waits for it, and returns its exit code, with its output available as a string or a stream. Acceptance: running `/bin/echo` with the argument `hi` returns exit code 0 and the output `hi` followed by a newline, and a program that exits with 3 returns 3
   - [ ] 7.6.3. UIOP has zisp support for the functions it implements per implementation (environment variables, running programs, command-line arguments, quitting, directory listing). Acceptance: the UIOP tests in ASDF's repository pass under zisp
   - [ ] 7.6.4. `(require "asdf")` loads ASDF, and `asdf:load-system` loads a system defined with `defsystem`. Acceptance: a test system of three files, one depending on the other two, loads in dependency order and its function returns the value shown

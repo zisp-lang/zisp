@@ -43,6 +43,12 @@ fn tmpPath(tmp: *const std.testing.TmpDir, buf: []u8) ![]const u8 {
     return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
 }
 
+test "posix-getenv reads a set environment variable and NIL for an unset one" {
+    const outcome = try run("unset ZISP_UNSET_VARIABLE; ZISP_STOCK_FILE=/var/stock.txt \"$0\" -q --batch --eval '(list (ext:posix-getenv \"ZISP_STOCK_FILE\") (ext:posix-getenv \"ZISP_UNSET_VARIABLE\"))'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("(\"/var/stock.txt\" NIL)\n", outcome.stdout);
+}
+
 test "an uncaught error prints its condition's report and exits with 1" {
     const outcome = try run("\"$0\" -q --batch --eval '(error \"Stock file is empty.\")'");
     defer outcome.deinit();
