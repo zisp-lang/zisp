@@ -34,16 +34,16 @@ pub const EXT_PACKAGE_NAME = "EXTENSIONS";
 /// Extensions defined in Lisp rather than from Zig, interned ahead of the
 /// Lisp sources so their definitions land on the `EXTENSIONS` symbols.
 const EXTENSION_NAMES = [_][]const u8{
-    "GC",                  "QUIT",             "EXIT",
-    "UNICODE-UPCASE",      "UNICODE-DOWNCASE", "UNICODE-CAPITALIZE",
-    "*GC-MAJOR-FLOOR*",    "*GC-VERBOSE*",     "*GC-TRIGGER*",
-    "*GC-NURSERY-BYTES*",  "CONDITIONP",       "FIND-CONDITION-CLASS",
-    "CONDITION-TYPE-NAME", "POSIX-GETENV",     "RUN-PROGRAM",
-    "PROCESS",             "PROCESS-P",        "PROCESS-EXIT-CODE",
-    "PROCESS-OUTPUT",      "PROCESS-ERROR",    "*COMMAND-LINE-ARGUMENTS*",
-    "PROCESS-PID",         "PROCESS-INPUT",    "PROCESS-STATUS",
-    "PROCESS-ALIVE-P",     "PROCESS-WAIT",     "PROCESS-KILL",
-    "PROCESS-CLOSE",
+    "GC",                  "QUIT",                        "EXIT",
+    "UNICODE-UPCASE",      "UNICODE-DOWNCASE",            "UNICODE-CAPITALIZE",
+    "*GC-MAJOR-FLOOR*",    "*GC-VERBOSE*",                "*GC-TRIGGER*",
+    "*GC-NURSERY-BYTES*",  "CONDITIONP",                  "FIND-CONDITION-CLASS",
+    "CONDITION-TYPE-NAME", "POSIX-GETENV",                "RUN-PROGRAM",
+    "PROCESS",             "PROCESS-P",                   "PROCESS-EXIT-CODE",
+    "PROCESS-OUTPUT",      "PROCESS-ERROR",               "*COMMAND-LINE-ARGUMENTS*",
+    "PROCESS-PID",         "PROCESS-INPUT",               "PROCESS-STATUS",
+    "PROCESS-ALIVE-P",     "PROCESS-WAIT",                "PROCESS-KILL",
+    "PROCESS-CLOSE",       "*MODULE-PROVIDER-FUNCTIONS*",
 };
 
 /// Narrow a registry result whose non-allocation failures are impossible

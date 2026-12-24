@@ -34,6 +34,7 @@ pub const image = @import("image.zig");
 const compiler = @import("compiler.zig");
 const ffi = @import("ffi.zig");
 const zig_bridge = @import("zig.zig");
+const contrib = @import("contrib.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -238,6 +239,7 @@ pub fn registerNatives(ev: *Evaluator) !void {
     try compiler.registerCompiler(ev);
     try ffi.registerFfi(ev);
     try zig_bridge.registerZig(ev);
+    try contrib.registerContrib(ev);
     try image.register(ev);
     try format.registerVariables(ev);
     try pprint.registerPprint(ev);

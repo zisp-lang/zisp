@@ -1,0 +1,5 @@
+(require "asdf")
+(push (merge-pathnames "inventory/" (make-pathname :name nil :type nil :defaults *load-truename*))
+      asdf:*central-registry*)
+(asdf:load-system "inventory")
+(prin1 (list (reverse *inventory-load-order*) (inventory-value)))

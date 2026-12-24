@@ -497,13 +497,27 @@ for whether FUNCTION may be a closure."
   (pushnew (string module-name) *modules* :test #'string=)
   t)
 
+(defun %provide-built-in (module-name)
+  "Load the library built into zisp that MODULE-NAME names, returning
+true, or return NIL when there is none."
+  (let ((stream (%contrib-stream (string module-name))))
+    (when stream
+      (load stream)
+      t)))
+
+(defvar *module-provider-functions* (list '%provide-built-in)
+  "Functions require calls in turn with a module name it is given no
+pathnames for, until one returns true, having loaded the module.")
+
 (defun require (module-name &optional pathname-list)
   (let ((name (string module-name)))
     (unless (member name *modules* :test #'string=)
-      (unless pathname-list
-        (error "There is no way to load the module ~A." name))
-      (dolist (pathname (if (listp pathname-list) pathname-list (list pathname-list)))
-        (load pathname))))
+      (cond (pathname-list
+             (dolist (pathname (if (listp pathname-list) pathname-list (list pathname-list)))
+               (load pathname)))
+            ((not (some (lambda (provider) (funcall provider module-name))
+                        *module-provider-functions*))
+             (error "There is no way to load the module ~A." name)))))
   nil)
 
 (in-package "COMMON-LISP-USER")

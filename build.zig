@@ -54,6 +54,25 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(bool, "profile", profile);
     build_options.addOption(bool, "freestanding", freestanding);
     build_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    // ASDF's files, in the order its make-asdf.sh joins them into
+    // asdf.lisp. `(require "asdf")` loads them from the binary.
+    const asdf_files = [_][]const u8{
+        "header.lisp",              "uiop/package.lisp",       "uiop/common-lisp.lisp",
+        "uiop/utility.lisp",        "uiop/version.lisp",       "uiop/os.lisp",
+        "uiop/pathname.lisp",       "uiop/filesystem.lisp",    "uiop/stream.lisp",
+        "uiop/image.lisp",          "uiop/lisp-build.lisp",    "uiop/launch-program.lisp",
+        "uiop/run-program.lisp",    "uiop/configuration.lisp", "uiop/backward-driver.lisp",
+        "uiop/driver.lisp",         "upgrade.lisp",            "session.lisp",
+        "component.lisp",           "operation.lisp",          "system.lisp",
+        "system-registry.lisp",     "action.lisp",             "lisp-action.lisp",
+        "find-component.lisp",      "forcing.lisp",            "plan.lisp",
+        "operate.lisp",             "find-system.lisp",        "parse-defsystem.lisp",
+        "bundle.lisp",              "concatenate-source.lisp", "package-inferred-system.lisp",
+        "output-translations.lisp", "source-registry.lisp",    "backward-internals.lisp",
+        "backward-interface.lisp",  "interface.lisp",          "user.lisp",
+        "footer.lisp",
+    };
+    build_options.addOption([]const []const u8, "asdf_files", if (freestanding) &.{} else &asdf_files);
     const build_options_module = build_options.createModule();
 
     // The runtime module, imported by the tests, the executable, and
@@ -68,6 +87,11 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = build_options_module },
         },
     });
+    if (!freestanding) for (asdf_files) |file| {
+        zisp_module.addAnonymousImport(b.fmt("asdf/{s}", .{file}), .{
+            .root_source_file = b.path(b.fmt("vendor/asdf/{s}", .{file})),
+        });
+    };
 
     // CLI module — used by the executable; tested separately.
     const cli_module = b.createModule(.{

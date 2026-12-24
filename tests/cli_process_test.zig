@@ -201,6 +201,19 @@ test "a script whose first line starts with #! runs as an executable" {
     try testing.expectEqual(@as(u8, 2), outcome.code);
 }
 
+test "require loads ASDF, and load-system loads a system's files in the order their dependencies set" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "XDG_CACHE_HOME=\"$PWD/$1\" \"$0\" -q --batch --load tests/asdf/load-inventory.lisp",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("((\"units\" \"prices\" \"totals\") 700)", outcome.stdout);
+}
+
 test "a script reads the lines piped to it from *standard-input*" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

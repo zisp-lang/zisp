@@ -268,7 +268,7 @@ test "pretty printer corpus" {
 
 test "environment corpus" {
     const checked = try runCorpus("environment", @embedFile("lisp/environment-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 55), checked);
+    try testing.expectEqual(@as(u32, 60), checked);
 }
 
 test "stack exhaustion corpus" {
