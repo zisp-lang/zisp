@@ -887,18 +887,19 @@ fn consoleDrained(ev: *Evaluator, s: *Stream) bool {
 /// Add what the pipe under `s` has ready to what `s` has left to read,
 /// waiting until there is something. A character whose bytes arrive in
 /// two reads is read whole. False at the end of the pipe, which closes
-/// it.
+/// it unless the stream also writes to it.
 pub fn fillPipe(ev: *Evaluator, s: *Stream) Error!bool {
     if (s.fd < 0) return false;
     const fd = s.fd;
     var chunk: [16384]u8 = undefined;
     var got = pipes.readSome(fd, &chunk) catch return Error.FileError;
     if (got == 0) {
+        if (s.direction == .io) return false;
         pipes.close(fd);
         s.fd = -1;
         return false;
     }
-    while (got < chunk.len and partialCharacter(chunk[0..got]) > 0) {
+    while (s.element == .character and got < chunk.len and partialCharacter(chunk[0..got]) > 0) {
         const more = pipes.readSome(fd, chunk[got..]) catch return Error.FileError;
         if (more == 0) break;
         got += more;
@@ -928,7 +929,7 @@ fn partialCharacter(bytes: []const u8) usize {
 
 /// Whether a pipe stream has used all it holds and can read more.
 fn pipeDrained(s: *Stream) bool {
-    return s.fd >= 0 and s.direction == .input and s.pending == null and s.position >= s.input.len;
+    return s.fd >= 0 and s.direction != .output and s.pending == null and s.position >= s.input.len;
 }
 
 /// Read more into a console or pipe stream that has used all it holds.
@@ -1040,7 +1041,7 @@ pub const EofBehavior = struct {
 /// A file stream opened for both reading and writing reads what it has
 /// written: its reads go through the write buffer at the write position.
 fn sharesBuffer(s: *const Stream) bool {
-    return s.kind == .file and s.direction == .io;
+    return s.kind == .file and s.direction == .io and s.fd < 0;
 }
 
 fn syncRead(s: *Stream) void {
@@ -1352,6 +1353,9 @@ fn readElement(ev: *Evaluator, s: *Stream) Error!?Value {
             try expectBytes(ev, s, "input");
             syncRead(s);
             const width = elementWidth(s);
+            while (s.position + width > s.input.len) {
+                if (!try fillPipe(ev, s)) break;
+            }
             if (s.position + width > s.input.len) return null;
             const bytes = s.input[s.position..][0..width];
             s.position += width;

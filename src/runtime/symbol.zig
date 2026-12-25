@@ -43,7 +43,7 @@ const EXTENSION_NAMES = [_][]const u8{
     "PROCESS-OUTPUT",      "PROCESS-ERROR",               "*COMMAND-LINE-ARGUMENTS*",
     "PROCESS-PID",         "PROCESS-INPUT",               "PROCESS-STATUS",
     "PROCESS-ALIVE-P",     "PROCESS-WAIT",                "PROCESS-KILL",
-    "PROCESS-CLOSE",       "*MODULE-PROVIDER-FUNCTIONS*",
+    "PROCESS-CLOSE",       "*MODULE-PROVIDER-FUNCTIONS*", "OPEN-TCP-STREAM",
 };
 
 /// Narrow a registry result whose non-allocation failures are impossible

@@ -17,11 +17,11 @@ const Code = bytecode.Code;
 
 pub const MAGIC = "ZISPFASL";
 pub const MAJOR: u16 = 1;
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = 1;
 const HEADER_SIZE = 32;
 const NONE: u32 = 0xFFFFFFFF;
 
-const SectionKind = enum(u32) { code = 1, objects = 2, top_level = 3, _ };
+const SectionKind = enum(u32) { code = 1, objects = 2, top_level = 3, groups = 4, _ };
 
 const Tag = enum(u8) {
     fixnum = 1,
@@ -350,17 +350,24 @@ pub const Writer = struct {
     /// The fasl for `top_level`, the code of each top-level form in
     /// order.
     pub fn build(self: *Writer, top_level: []const *const Code) WriteError![]const u8 {
-        for (top_level) |code| _ = try self.codeNumber(code);
+        // Each form's objects follow those of the forms before it, so a
+        // loader can make them after the earlier forms have run.
+        const groups = try self.allocator.alloc([2]u32, top_level.len);
+        defer self.allocator.free(groups);
         var next: usize = 0;
-        while (next < self.codes.items.len) : (next += 1) {
-            const code = self.codes.items[next];
-            if (code.name) |n| _ = try self.nameIndex(n);
-            if (code.source_file) |file| _ = try self.nameIndex(file);
-            for (code.constants) |c| _ = try self.objectIndex(c);
-            for (code.slot_names) |n| {
-                if (n.raw != 0) _ = try self.objectIndex(n);
+        for (top_level, groups) |top, *group| {
+            _ = try self.codeNumber(top);
+            while (next < self.codes.items.len) : (next += 1) {
+                const code = self.codes.items[next];
+                if (code.name) |n| _ = try self.nameIndex(n);
+                if (code.source_file) |file| _ = try self.nameIndex(file);
+                for (code.constants) |c| _ = try self.objectIndex(c);
+                for (code.slot_names) |n| {
+                    if (n.raw != 0) _ = try self.objectIndex(n);
+                }
+                try self.drainPending();
             }
-            try self.drainPending();
+            group.* = .{ @intCast(self.entries.items.len), @intCast(self.codes.items.len) };
         }
 
         try self.out.appendSlice(self.allocator, MAGIC);
@@ -369,7 +376,7 @@ pub const Writer = struct {
         try self.int(u16, MAJOR);
         try self.int(u16, MINOR);
         try self.int(u32, instruction_set);
-        try self.int(u32, @intCast(self.codes.items.len + 2));
+        try self.int(u32, @intCast(self.codes.items.len + 3));
         try self.int(u64, 0);
 
         for (self.codes.items) |code| try self.writeCode(code);
@@ -381,6 +388,13 @@ pub const Writer = struct {
         try self.int(u32, @intCast(top_level.len));
         for (top_level) |code| try self.int(u32, self.code_numbers.get(@intFromPtr(code)).?);
         try self.endSection(top_at);
+        const groups_at = try self.section(.groups);
+        try self.int(u32, @intCast(groups.len));
+        for (groups) |group| {
+            try self.int(u32, group[0]);
+            try self.int(u32, group[1]);
+        }
+        try self.endSection(groups_at);
 
         std.mem.writeInt(u64, self.out.items[24..32], self.out.items.len, self.endian);
         return self.out.items;
@@ -442,6 +456,7 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
     var codes: std.ArrayListUnmanaged(PendingCode) = .empty;
     var objects_at: ?usize = null;
     var top_level: []u32 = &.{};
+    var groups: ?[][2]u32 = null;
 
     for (0..sections) |_| {
         const kind: SectionKind = @fromBackingInt(@intCast(try r.int(u32)));
@@ -457,31 +472,50 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
                 top_level = try scratch.alloc(u32, n);
                 for (top_level) |*number| number.* = try r.int(u32);
             },
+            .groups => {
+                const n = try r.int(u32);
+                const read = try scratch.alloc([2]u32, n);
+                for (read) |*group| group.* = .{ try r.int(u32), try r.int(u32) };
+                groups = read;
+            },
             _ => {},
         }
         r.at = std.mem.alignForward(usize, @intCast(start + length), 8);
     }
 
+    // The objects take the first slots, made group by group, and the
+    // top-level functions are held after them.
     var held = ev.heap.protect();
     defer held.close();
+    var object_count: u32 = 0;
     if (objects_at) |at| {
         r.at = at;
-        try readObjects(ev, &r, codes.items, &held, scratch);
+        object_count = try r.int(u32);
     }
-    const objects = held.items();
+    for (0..object_count) |_| try held.push(value.NIL);
+    if (groups) |read| if (read.len != top_level.len) return Error.FileError;
 
-    for (codes.items) |pending| {
-        for (pending.constants, 0..) |i, k| pending.code.constants[k] = try objectAt(objects, i);
-        for (pending.slot_names, 0..) |i, k| {
-            pending.slot_values[k] = if (i == NONE) .{ .raw = 0 } else try objectAt(objects, i);
+    var objects_made: u32 = 0;
+    var codes_filled: u32 = 0;
+    for (top_level, 0..) |number, form| {
+        // A fasl without groups makes every object before the first form.
+        const objects_end, const codes_end = if (groups) |read| read[form] else .{ object_count, @as(u32, @intCast(codes.items.len)) };
+        if (objects_end < objects_made or objects_end > object_count) return Error.FileError;
+        if (codes_end < codes_filled or codes_end > codes.items.len) return Error.FileError;
+        try readObjects(ev, &r, codes.items, &held, objects_made, objects_end, scratch);
+        objects_made = objects_end;
+        const objects = held.items()[0..objects_made];
+        for (codes.items[codes_filled..codes_end]) |pending| {
+            for (pending.constants, 0..) |i, k| pending.code.constants[k] = try objectAt(objects, i);
+            for (pending.slot_names, 0..) |i, k| {
+                pending.slot_values[k] = if (i == NONE) .{ .raw = 0 } else try objectAt(objects, i);
+            }
+            if (pending.name != NONE) pending.code.name = try stringAt(objects, pending.name, keep);
+            if (pending.file != NONE) pending.code.source_file = try stringAt(objects, pending.file, keep);
+            try ev.registerCode(pending.code);
         }
-        if (pending.name != NONE) pending.code.name = try stringAt(objects, pending.name, keep);
-        if (pending.file != NONE) pending.code.source_file = try stringAt(objects, pending.file, keep);
-        try ev.registerCode(pending.code);
-    }
-
-    for (top_level) |number| {
-        if (number >= codes.items.len) return Error.FileError;
+        codes_filled = codes_end;
+        if (number >= codes_filled) return Error.FileError;
         const fn_v = try function.allocCompiled(ev.heap, codes.items[number].code, &.{});
         try held.push(fn_v);
         _ = try ev.callFunction(fn_v, &.{});
@@ -558,14 +592,13 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
     return .{ .code = code, .constants = constant_indices, .slot_names = slot_indices, .slot_values = slot_names, .name = name, .file = file };
 }
 
-/// Make every object, then fill in what each cons and vector refers to,
+/// Make the objects numbered `from` up to `to` into the first slots of
+/// `held`, then fill in what each cons and vector among them refers to,
 /// which may be an object made after it.
-fn readObjects(ev: *Evaluator, r: *Reader, codes: []const PendingCode, held: anytype, scratch: std.mem.Allocator) Error!void {
-    const count = try r.int(u32);
-    const base = held.items().len;
+fn readObjects(ev: *Evaluator, r: *Reader, codes: []const PendingCode, held: anytype, from: u32, to: u32, scratch: std.mem.Allocator) Error!void {
     const Link = struct { object: u32, refs: []u32 };
     var links: std.ArrayListUnmanaged(Link) = .empty;
-    for (0..count) |i| {
+    for (from..to) |i| {
         const tag: Tag = @fromBackingInt(@intCast(try r.byte()));
         const made: Value = switch (tag) {
             .fixnum => blk: {
@@ -590,8 +623,8 @@ fn readObjects(ev: *Evaluator, r: *Reader, codes: []const PendingCode, held: any
             .single_float => Value.fromSingleFloat(@bitCast(try r.int(u32))),
             .double_float => try ev.heap.allocDoubleFloat(@bitCast(try r.int(u64))),
             .ratio, .complex => blk: {
-                const a = try objectAt(held.items()[base..], try r.int(u32));
-                const b = try objectAt(held.items()[base..], try r.int(u32));
+                const a = try objectAt(held.items()[0..to], try r.int(u32));
+                const b = try objectAt(held.items()[0..to], try r.int(u32));
                 break :blk if (tag == .ratio) try ev.heap.allocRatio(a, b) else try ev.heap.allocComplex(a, b);
             },
             .string => blk: {
@@ -602,15 +635,15 @@ fn readObjects(ev: *Evaluator, r: *Reader, codes: []const PendingCode, held: any
             },
             .symbol => blk: {
                 const package_index = try r.int(u32);
-                const name = try objectAt(held.items()[base..], try r.int(u32));
+                const name = try objectAt(held.items()[0..to], try r.int(u32));
                 const text = try heap.stringUtf8Alloc(scratch, name);
                 if (package_index == NONE) break :blk try ev.interner.makeUninterned(text);
-                const package_name = try heap.stringUtf8Alloc(scratch, try objectAt(held.items()[base..], package_index));
-                const pkg = ev.interner.registry.find(package_name) orelse return Error.NoSuchPackage;
+                const package_name = try heap.stringUtf8Alloc(scratch, try objectAt(held.items()[0..to], package_index));
+                const pkg = ev.interner.registry.find(package_name) orelse return ev.noSuchPackage(package_name);
                 break :blk try ev.interner.internIn(pkg, text);
             },
             .setf_function_name => blk: {
-                const base_symbol = try objectAt(held.items()[base..], try r.int(u32));
+                const base_symbol = try objectAt(held.items()[0..to], try r.int(u32));
                 if (!base_symbol.isSymbol()) return Error.FileError;
                 const name = try ev.heap.list(&.{ try ev.interner.intern("SETF"), base_symbol });
                 break :blk try ev.functionNameSymbol(name);
@@ -646,9 +679,9 @@ fn readObjects(ev: *Evaluator, r: *Reader, codes: []const PendingCode, held: any
             .pathname => return Error.FileError,
             _ => return Error.FileError,
         };
-        try held.push(made);
+        held.items()[i] = made;
     }
-    const objects = held.items()[base..];
+    const objects = held.items()[0..to];
     for (links.items) |link| {
         const target = objects[link.object];
         if (target.isCons()) {

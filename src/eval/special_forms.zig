@@ -217,7 +217,7 @@ pub fn resolvePackage(ev: *Evaluator, v: Value) Error!*package_mod.Package {
         Error.TypeError => ev.typeMismatch(v, "PACKAGE"),
         else => err,
     };
-    return ev.interner.registry.find(name) orelse Error.NoSuchPackage;
+    return ev.interner.registry.find(name) orelse ev.noSuchPackage(name);
 }
 
 fn quote(ev: *Evaluator, args: Value) Error!Value {

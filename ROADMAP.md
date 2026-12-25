@@ -608,7 +608,7 @@ The Common Lisp Object System. Large, but mostly implementable in Lisp once the 
     - [x] 7.6.3.1. UIOP's synchronous functions work under zisp: environment variables, `run-program`, command-line arguments, quitting and directory listing, from a copy of ASDF in `vendor/asdf`. Acceptance: `tests/run-uiop-tests.sh` passes `test-utilities.script` and `test-run-program.script`
     - [x] 7.6.3.2. UIOP's `launch-program` works under zisp: a process started without waiting, its input, output and error output as streams, its status, waiting for it and terminating it. Acceptance: `test-run-program-unix.script`, with zisp added to the implementations it runs on, passes under `tests/run-uiop-tests.sh`
   - [x] 7.6.4. `(require "asdf")` loads ASDF, and `asdf:load-system` loads a system defined with `defsystem`. Acceptance: a test system of three files, one depending on the other two, loads in dependency order and its function returns the value shown
-  - [ ] 7.6.5. Quicklisp installs from `quicklisp.lisp` and `(ql:quickload "alexandria")` loads alexandria. Acceptance: in a fresh zisp, the install and the quickload finish without an error and `(alexandria:flatten '((1 2) (3)))` returns `(1 2 3)`
+  - [x] 7.6.5. Quicklisp installs from `quicklisp.lisp` and `(ql:quickload "alexandria")` loads alexandria. Acceptance: in a fresh zisp, the install and the quickload finish without an error and `(alexandria:flatten '((1 2) (3)))` returns `(1 2 3)`
   - [ ] 7.6.6. alexandria's own test suite passes under zisp. Acceptance: every test in alexandria's suite passes, run from a copy of alexandria in `vendor/`
 
 Exit criteria: can load a non-trivial CLOS-using library from Quicklisp (e.g. `alexandria`).

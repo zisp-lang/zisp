@@ -491,6 +491,7 @@ failure can carry the report its raise site recorded."
             (list :datum (car mismatch) :expected-type (cadr mismatch))))
          ((subtypep type 'stream-error) (list :stream (%last-error-stream)))
          ((subtypep type 'print-not-readable) (list :object (%last-error-object)))
+         ((subtypep type 'package-error) (list :package (%last-error-object)))
          ((subtypep type 'file-error) (list :pathname (%last-error-pathname)))
          ((subtypep type 'arithmetic-error)
           (let ((call (%last-arithmetic-operation)))

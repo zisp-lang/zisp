@@ -89,10 +89,13 @@
 (equal (report-of (lambda () (macroexpand '(loop for))))
        "The LOOP form ends where a form was expected.")
 
-;; A package error from inside the implementation names the call, and a
-;; report reads a slot no initarg filled as nil.
+;; A package error from inside the implementation names the missing
+;; package, and a report reads a slot no initarg filled as nil.
 (equal (report-of (lambda () (intern "A" "CONDITION-REPORTS-NO-SUCH-PACKAGE")))
-       "INTERN cannot be called with the arguments (\"A\" \"CONDITION-REPORTS-NO-SUCH-PACKAGE\").")
+       "The package CONDITION-REPORTS-NO-SUCH-PACKAGE does not exist.")
+(equal (handler-case (intern "A" "CONDITION-REPORTS-NO-SUCH-PACKAGE")
+         (package-error (c) (package-error-package c)))
+       "CONDITION-REPORTS-NO-SUCH-PACKAGE")
 (equal (mapcar (lambda (type) (princ-to-string (make-condition type)))
                '(package-error end-of-file print-not-readable))
        '("Package error on NIL." "End of file on the stream NIL." "NIL cannot be printed readably."))

@@ -179,3 +179,6 @@
 ;; A run with no script has no command-line arguments.
 (and (eq (nth-value 1 (find-symbol "*COMMAND-LINE-ARGUMENTS*" "EXT")) :external)
      (null ext:*command-line-arguments*))
+
+;; A TCP port is a number from 0 to 65535.
+(handler-case (progn (ext:open-tcp-stream "127.0.0.1" 70000) nil) (type-error () t))

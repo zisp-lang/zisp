@@ -281,6 +281,17 @@ name with no slash is looked up in PATH."
           (when wait (process-wait process))
           process)))))
 
+(defun open-tcp-stream (host port)
+  "A stream of octets over a TCP connection to PORT on HOST, a host name
+or an address, for reading and writing. Closing the stream closes the
+connection."
+  (unless (fboundp '%tcp-connect)
+    (error "This build of zisp cannot open a network connection."))
+  (multiple-value-bind (stream reason) (%tcp-connect host port)
+    (unless stream
+      (error "The connection to ~A on port ~D failed: ~A." host port reason))
+    stream))
+
 (defun ed (&optional x)
   "Run the editor VISUAL or EDITOR names on the file X designates, or
 with no file when X is NIL."

@@ -35,6 +35,7 @@ pub fn registerZig(ev: *Evaluator) !void {
     function.asFunction(try ev.defineNative("%PROCESS-PUMP", &processPumpFn)).preserves_values = true;
     _ = try ev.defineNative("%PROCESS-KILL", &processKillFn);
     _ = try ev.defineNative("%MAKE-PIPE-STREAM", &makePipeStreamFn);
+    function.asFunction(try ev.defineNative("%TCP-CONNECT", &tcpConnectFn)).preserves_values = true;
     _ = try ev.defineNative("%GETENV", &getenvFn);
     _ = try ev.defineNative("%SHA256-HEX", &sha256HexFn);
     _ = try ev.defineNative("%ZIG-PRINTER-SOURCE", &printerSourceFn);
@@ -327,6 +328,27 @@ fn makePipeStreamFn(p: *anyopaque, args: []const Value) Error!Value {
     var stream = streams.emptyStream(.file, if (reading) .input else .output);
     stream.fd = fd;
     return ev.heap.allocStream(stream);
+}
+
+/// `(%tcp-connect host port)` is a binary stream of octets over a TCP
+/// connection to `port` on `host`, for reading and writing. When no
+/// connection is made it returns NIL and the reason as the second value.
+fn tcpConnectFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 2) return Error.WrongArgCount;
+    if (!args[1].isFixnum() or args[1].toFixnum() < 0 or args[1].toFixnum() > std.math.maxInt(u16)) return Error.TypeError;
+    const host = try stringArg(ev, args[0]);
+    defer ev.allocator.free(host);
+    const host_z = try ev.allocator.dupeSentinel(u8, host, 0);
+    defer ev.allocator.free(host_z);
+    const fd = pipes.connect(host_z, @intCast(args[1].toFixnum())) catch |e| return launchFailure(ev, switch (e) {
+        error.HostNotFound => "the host name was not found",
+        error.ConnectionFailed => "the connection was refused or could not be made",
+    });
+    var stream = streams.emptyStream(.file, .io);
+    stream.element = .unsigned_byte;
+    stream.fd = fd;
+    return ev.setValues(&.{try ev.heap.allocStream(stream)});
 }
 
 /// `(%getenv name)` is the value of the environment variable `name`, or

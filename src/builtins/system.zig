@@ -568,7 +568,12 @@ fn keepForLoad(ev: *Evaluator, out: *std.ArrayList(Value), f: Value) Error!void 
     try ev.pin(f);
     // Compiled now rather than once the file is read, so a macro the
     // file redefines later at compile time does not change this form.
-    if (ev.fasl_codes) |codes| try codes.append(ev.allocator, try compiler.compileTopLevelForm(ev, f));
+    const codes = ev.fasl_codes orelse return;
+    const outer = ev.compiling_fasl_form;
+    ev.compiling_fasl_form = true;
+    defer ev.compiling_fasl_form = outer;
+    const code = try compiler.compileTopLevelForm(ev, f);
+    try codes.append(ev.allocator, code);
 }
 
 /// Minimal compilation of `source`: process every top-level form, collect

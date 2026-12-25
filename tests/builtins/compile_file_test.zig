@@ -579,6 +579,158 @@ test "a fasl of a later minor version loads" {
     try testing.expect((try fx.evalStr(cross_checks)).equalsRaw(value.T));
 }
 
+test "a fasl zisp wrote before it grouped each form's objects loads" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "version-1.0.zfasl", @embedFile("../fasl/cross-version-1.0.zfasl"));
+    defer testing.allocator.free(path);
+    const load = try loadForm(path);
+    defer testing.allocator.free(load);
+    _ = try fx.evalStr(load);
+    try testing.expect((try fx.evalStr(cross_checks)).equalsRaw(value.T));
+}
+
+/// Compile `source` in one zisp and give back the fasl's bytes.
+fn compiledBytes(tmp: *std.testing.TmpDir, name: []const u8, source: []const u8) ![]u8 {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    const path = try writeTemp(tmp, name, source);
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(namestring (compile-file \"{s}\"))", .{path});
+    defer testing.allocator.free(form);
+    const fasl_path = try heap_mod.stringUtf8Alloc(testing.allocator, try fx.evalStr(form));
+    defer testing.allocator.free(fasl_path);
+    return std.Io.Dir.cwd().readFileAlloc(std.testing.io, fasl_path, testing.allocator, .unlimited);
+}
+
+/// Load `bytes` as a fasl in a zisp that did not compile it, then
+/// evaluate `check` there.
+fn loadElsewhere(tmp: *std.testing.TmpDir, bytes: []const u8, check: []const u8) !Value {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    const path = try writeTemp(tmp, "elsewhere.zfasl", bytes);
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(progn (load \"{s}\") {s})", .{ path, check });
+    defer testing.allocator.free(form);
+    const result = try fx.evalStr(form);
+    return if (result.equalsRaw(value.T)) value.T else value.NIL;
+}
+
+const package_order_source =
+    \\(defpackage "FASL-ORDER-STOCK" (:use "COMMON-LISP"))
+    \\(defvar fasl-order-stock::*bins* 40)
+    \\(defun fasl-order-bins () fasl-order-stock::*bins*)
+;
+
+test "a fasl's form finds the package an earlier form of the file made as it loads" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "order.lisp", package_order_source);
+    defer testing.allocator.free(bytes);
+    try testing.expect((try loadElsewhere(&tmp, bytes, "(eql (fasl-order-bins) 40)")).equalsRaw(value.T));
+}
+
+test "a fasl naming a package no form makes signals package-error naming the package" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defpackage \"FASL-ABSENT-STOCK\" (:use))");
+    const path = try writeTemp(&tmp, "absent.lisp", "(defvar absent-marker 'fasl-absent-stock::bins)");
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(namestring (compile-file \"{s}\"))", .{path});
+    defer testing.allocator.free(form);
+    const fasl_path = try heap_mod.stringUtf8Alloc(testing.allocator, try fx.evalStr(form));
+    defer testing.allocator.free(fasl_path);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, fasl_path, testing.allocator, .unlimited);
+    defer testing.allocator.free(bytes);
+    const check =
+        \\(handler-case (load "LOADPATH")
+        \\  (package-error (c)
+        \\    (and (equal (package-error-package c) "FASL-ABSENT-STOCK")
+        \\         (equal (format nil "~A" c) "The package FASL-ABSENT-STOCK does not exist."))))
+    ;
+    const elsewhere = try newFx();
+    defer elsewhere.deinit(testing.allocator);
+    const load_path = try writeTemp(&tmp, "absent-elsewhere.zfasl", bytes);
+    defer testing.allocator.free(load_path);
+    const check_form = try std.mem.replaceOwned(u8, testing.allocator, check, "LOADPATH", load_path);
+    defer testing.allocator.free(check_form);
+    try testing.expect((try elsewhere.evalStr(check_form)).equalsRaw(value.T));
+}
+
+/// Where the payload of the fasl section of kind `kind` starts.
+fn sectionPayload(bytes: []const u8, kind: u32) usize {
+    const count = std.mem.readInt(u32, bytes[20..24], .little);
+    var at: usize = 32;
+    for (0..count) |_| {
+        const length: usize = @intCast(std.mem.readInt(u64, bytes[at + 8 ..][0..8], .little));
+        if (std.mem.readInt(u32, bytes[at..][0..4], .little) == kind) return at + 16;
+        at = std.mem.alignForward(usize, at + 16 + length, 8);
+    }
+    unreachable;
+}
+
+const groups_kind = 4;
+
+test "a fasl whose object groups do not fit its forms, objects and code is refused" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const good = try compiledBytes(&tmp, "groups.lisp", package_order_source);
+    defer testing.allocator.free(good);
+    const groups = sectionPayload(good, groups_kind);
+    const objects = std.mem.readInt(u32, good[sectionPayload(good, 2)..][0..4], .little);
+    const first_objects = groups + 4;
+    const first_codes = groups + 8;
+    const second_objects = groups + 12;
+    const second_codes = groups + 16;
+    const Breakage = struct { at: usize, value: u32 };
+    const breakages = [_]Breakage{
+        // More groups than forms.
+        .{ .at = groups, .value = 4 },
+        // More objects than the objects section holds.
+        .{ .at = first_objects, .value = objects + 1 },
+        // More code than the file holds.
+        .{ .at = first_codes, .value = 1000 },
+        // A group ending before the one before it.
+        .{ .at = second_objects, .value = 0 },
+        .{ .at = second_codes, .value = 0 },
+        // A form whose code no group has filled.
+        .{ .at = first_codes, .value = 0 },
+    };
+    for (breakages) |breakage| {
+        const bytes = try testing.allocator.dupe(u8, good);
+        defer testing.allocator.free(bytes);
+        std.mem.writeInt(u32, bytes[breakage.at..][0..4], breakage.value, .little);
+        const path = try writeTemp(&tmp, "broken.zfasl", bytes);
+        defer testing.allocator.free(path);
+        const check = try std.fmt.allocPrint(testing.allocator, "(handler-case (progn (load \"{s}\") nil) (file-error () t))", .{path});
+        defer testing.allocator.free(check);
+        const fx = try newFx();
+        defer fx.deinit(testing.allocator);
+        try testing.expect((try fx.evalStr(check)).equalsRaw(value.T));
+    }
+}
+
+test "a compiled file evaluates a load-time-value form once, when the fasl loads" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "rates.lisp",
+        \\(defvar *rate-tables-made* 0)
+        \\(defun make-rate-table () (incf *rate-tables-made*) (list :standard 3 :express 9))
+        \\(defun rate-table () (load-time-value (make-rate-table)))
+    );
+    defer testing.allocator.free(bytes);
+    const check =
+        \\(and (equal (rate-table) '(:standard 3 :express 9))
+        \\     (eq (rate-table) (rate-table))
+        \\     (eql *rate-tables-made* 1))
+    ;
+    try testing.expect((try loadElsewhere(&tmp, bytes, check)).equalsRaw(value.T));
+}
+
 test "a big-endian fasl is read with its bytes swapped" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);

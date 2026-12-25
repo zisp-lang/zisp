@@ -303,6 +303,9 @@ pub const Evaluator = struct {
     /// While `compile-file` is writing a binary fasl, the code of each
     /// load-time form, compiled as the form is processed.
     fasl_codes: ?*std.ArrayListUnmanaged(*const bytecode.Code) = null,
+    /// Set while a load-time form for such a fasl is being compiled, when
+    /// a `load-time-value` in it is evaluated as the fasl loads.
+    compiling_fasl_form: bool = false,
     /// What `(declaim (optimize ...))` has proclaimed.
     policy: Policy = .{},
     /// Every native, in the order it was defined. A saved image names a
@@ -502,6 +505,16 @@ pub const Evaluator = struct {
         self.error_expected = try self.heap.list(&.{ try self.interner.intern("OR"), symbol_name, held.items()[3] });
         self.error_datum = datum;
         return Error.TypeError;
+    }
+
+    /// A package error for the package named `name`, which does not exist.
+    pub fn noSuchPackage(self: *Evaluator, name: []const u8) Error {
+        var held = self.heap.protect();
+        defer held.close();
+        try held.push(try self.heap.allocString(name));
+        self.noteReport("The package ~A does not exist.", held.items());
+        self.error_object = held.items()[0];
+        return Error.NoSuchPackage;
     }
 
     /// The function object a special operator's name is given, which

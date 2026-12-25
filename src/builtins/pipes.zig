@@ -37,6 +37,31 @@ pub fn openFile(path: []const u8, writing: bool) PipeError!i32 {
     return fd;
 }
 
+pub const ConnectError = error{ HostNotFound, ConnectionFailed };
+
+/// A TCP connection to `port` on `host`, a name or an address, trying
+/// each address the name resolves to in turn.
+pub fn connect(host: [:0]const u8, port: u16) ConnectError!i32 {
+    if (!available) return error.ConnectionFailed;
+    var service: [8]u8 = undefined;
+    const port_text = std.fmt.bufPrintSentinel(&service, "{d}", .{port}, 0) catch unreachable;
+    var hints = std.mem.zeroes(c.addrinfo);
+    hints.family = c.AF.UNSPEC;
+    hints.socktype = c.SOCK.STREAM;
+    var found: ?*c.addrinfo = null;
+    if (@backingInt(c.getaddrinfo(host, port_text, &hints, &found)) != 0) return error.HostNotFound;
+    defer c.freeaddrinfo(found.?);
+    var entry = found;
+    while (entry) |address| : (entry = address.next) {
+        const fd = c.socket(@intCast(address.family), @intCast(address.socktype), @intCast(address.protocol));
+        if (fd < 0) continue;
+        _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+        if (c.connect(fd, address.addr.?, address.addrlen) == 0) return fd;
+        _ = c.close(fd);
+    }
+    return error.ConnectionFailed;
+}
+
 pub fn close(fd: i32) void {
     if (!available) return;
     _ = c.close(fd);

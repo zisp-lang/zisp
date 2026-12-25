@@ -16,6 +16,7 @@ const quasiquote = @import("../eval/quasiquote.zig");
 const special_forms = @import("../eval/special_forms.zig");
 const equality = @import("../runtime/equality.zig");
 const bytecode = @import("bytecode.zig");
+const compiler = @import("compiler.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -1518,9 +1519,33 @@ pub const Converter = struct {
 
     fn convertLoadTimeValue(self: *Converter, args: Value) Error!*Node {
         if (!args.isCons()) return Error.BadArgList;
+        if (self.ev.compiling_fasl_form) {
+            if (self.ev.fasl_codes) |codes| return self.convertFaslLoadTimeValue(heap.car(args), codes);
+        }
         const previous = try self.ev.enterEnvironment(value.NIL);
         defer self.ev.leaveEnvironment(previous);
         return self.constant(try self.ev.eval(heap.car(args)));
+    }
+
+    /// The fasl sets a symbol of its own to the value of `form` just
+    /// before the load-time form that refers to it runs.
+    fn convertFaslLoadTimeValue(self: *Converter, form: Value, codes: *std.ArrayListUnmanaged(*const bytecode.Code)) Error!*Node {
+        const ev = self.ev;
+        const cell = try ev.interner.makeUninterned("LOAD-TIME-VALUE");
+        try ev.pin(cell);
+        const quoted = try ev.heap.list(&.{ try ev.interner.intern("QUOTE"), cell });
+        try ev.pin(quoted);
+        const setter = try ev.heap.list(&.{ try ev.interner.intern("SET"), quoted, form });
+        try ev.pin(setter);
+        const code = code: {
+            const previous = try ev.enterEnvironment(value.NIL);
+            defer ev.leaveEnvironment(previous);
+            break :code try compiler.compileTopLevelForm(ev, setter);
+        };
+        try codes.append(ev.allocator, code);
+        const reader = try ev.heap.list(&.{ try ev.interner.intern("SYMBOL-VALUE"), quoted });
+        try ev.pin(reader);
+        return self.convert(reader);
     }
 
     fn convertMvCall(self: *Converter, args: Value) Error!*Node {

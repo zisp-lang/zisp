@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const exe_path = @import("zisp_exe").path;
+const quicklisp_server = @import("quicklisp_server.zig");
 
 const Outcome = struct {
     stdout: []u8,
@@ -212,6 +213,126 @@ test "require loads ASDF, and load-system loads a system's files in the order th
     );
     defer outcome.deinit();
     try testing.expectEqualStrings("((\"units\" \"prices\" \"totals\") 700)", outcome.stdout);
+}
+
+test "open-tcp-stream sends a request to a server and reads its response to the end" {
+    var server = try quicklisp_server.Server.listen();
+    try server.start(&.{.{ .path = "/stock", .body = "bolts 40\n" }});
+    defer server.stop();
+    const script = try std.fmt.allocPrint(testing.allocator, "ZISP_TCP_PORT={d} \"$0\" -q --batch --load tests/lisp/tcp-request.lisp", .{server.port});
+    defer testing.allocator.free(script);
+    const outcome = try run(script);
+    defer outcome.deinit();
+    try testing.expectEqualStrings(
+        \\(UNSIGNED-BYTE 8)
+        \\HTTP/1.1 200 OK
+        \\Content-Length: 9
+        \\Connection: close
+        \\
+        \\bolts 40
+        \\
+        \\T
+        \\
+    , outcome.stdout);
+}
+
+test "open-tcp-stream reports a connection to a port no server listens on" {
+    var server = try quicklisp_server.Server.listen();
+    try server.start(&.{});
+    server.stop();
+    const script = try std.fmt.allocPrint(testing.allocator, "\"$0\" -q --batch --eval '(ext:open-tcp-stream \"127.0.0.1\" {d})'", .{server.port});
+    defer testing.allocator.free(script);
+    const outcome = try run(script);
+    defer outcome.deinit();
+    const expected = try std.fmt.allocPrint(testing.allocator, "zisp: error: The connection to 127.0.0.1 on port {d} failed: the connection was refused or could not be made.\n", .{server.port});
+    defer testing.allocator.free(expected);
+    try testing.expectEqualStrings(expected, outcome.stderr);
+}
+
+test "open-tcp-stream reports a host name that does not resolve" {
+    const outcome = try run("\"$0\" -q --batch --eval '(ext:open-tcp-stream \"stock.invalid\" 80)'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("zisp: error: The connection to stock.invalid on port 80 failed: the host name was not found.\n", outcome.stderr);
+}
+
+test "Quicklisp installs from quicklisp.lisp, and quickload downloads and loads alexandria" {
+    const allocator = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+
+    var server = try quicklisp_server.Server.listen();
+    const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}", .{server.port});
+    defer allocator.free(url);
+
+    const client_tar = try quicklisp_server.tarDirectory(allocator, testing.io, "vendor/quicklisp-client/quicklisp", "quicklisp/");
+    defer allocator.free(client_tar);
+    const setup = try std.Io.Dir.cwd().readFileAlloc(testing.io, "vendor/quicklisp-client/setup.lisp", allocator, .unlimited);
+    defer allocator.free(setup);
+    const release = "alexandria-20261129-git";
+    const alexandria_tar = try quicklisp_server.tarDirectory(allocator, testing.io, "vendor/alexandria", release ++ "/");
+    defer allocator.free(alexandria_tar);
+    const alexandria_tgz = try quicklisp_server.gzip(allocator, alexandria_tar);
+    defer allocator.free(alexandria_tgz);
+    var archive_md5: [16]u8 = undefined;
+    std.crypto.hash.Md5.hash(alexandria_tgz, &archive_md5, .{});
+    var tar_sha1: [20]u8 = undefined;
+    std.crypto.hash.Sha1.hash(alexandria_tar, &tar_sha1, .{});
+
+    const client_info = try std.fmt.allocPrint(allocator,
+        \\(:version "2021-02-13"
+        \\ :client-info-format "1"
+        \\ :subscription-url "{0s}/client/quicklisp.sexp"
+        \\ :canonical-client-info-url "{0s}/client/quicklisp.sexp"
+        \\ :client-tar (:url "{0s}/client/quicklisp.tar" :size {1d})
+        \\ :setup (:url "{0s}/client/setup.lisp" :size {2d})
+        \\ :asdf (:url "{0s}/client/asdf.lisp" :size 0))
+        \\
+    , .{ url, client_tar.len, setup.len });
+    defer allocator.free(client_info);
+    const distinfo = try std.fmt.allocPrint(allocator,
+        \\name: quicklisp
+        \\version: 2026-11-29
+        \\system-index-url: {0s}/dist/systems.txt
+        \\release-index-url: {0s}/dist/releases.txt
+        \\archive-base-url: {0s}/
+        \\canonical-distinfo-url: {0s}/dist/quicklisp.txt
+        \\distinfo-subscription-url: {0s}/dist/quicklisp.txt
+        \\
+    , .{url});
+    defer allocator.free(distinfo);
+    const releases = try std.fmt.allocPrint(allocator,
+        \\# project url size file-md5 content-sha1 prefix [system-file1..system-fileN]
+        \\alexandria {s}/archive/{s}.tgz {d} {x} {x} {s} alexandria.asd
+        \\
+    , .{ url, release, alexandria_tgz.len, &archive_md5, &tar_sha1, release });
+    defer allocator.free(releases);
+    const systems =
+        \\# project system-file system-name [dependency1..dependencyN]
+        \\alexandria alexandria alexandria asdf
+        \\
+    ;
+
+    try server.start(&.{
+        .{ .path = "/client/quicklisp.sexp", .body = client_info },
+        .{ .path = "/client/quicklisp.tar", .body = client_tar },
+        .{ .path = "/client/setup.lisp", .body = setup },
+        // zisp has ASDF built in, so setup.lisp never loads this file.
+        .{ .path = "/client/asdf.lisp", .body = "" },
+        .{ .path = "/dist/quicklisp.txt", .body = distinfo },
+        .{ .path = "/dist/releases.txt", .body = releases },
+        .{ .path = "/dist/systems.txt", .body = systems },
+        .{ .path = "/archive/" ++ release ++ ".tgz", .body = alexandria_tgz },
+    });
+    defer server.stop();
+
+    const script = try std.fmt.allocPrint(allocator, "ZISP_QUICKLISP_SERVER={s} ZISP_QUICKLISP_HOME=\"$PWD/$1/quicklisp/\" XDG_CACHE_HOME=\"$PWD/$1/cache\" \"$0\" -q --batch --load tests/quicklisp/install-alexandria.lisp", .{url});
+    defer allocator.free(script);
+    const outcome = try shell(script, dir);
+    defer outcome.deinit();
+    try testing.expectEqualStrings("", outcome.stderr);
+    try testing.expect(std.mem.endsWith(u8, outcome.stdout, "\n(1 2 3)\n"));
 }
 
 test "a script reads the lines piped to it from *standard-input*" {

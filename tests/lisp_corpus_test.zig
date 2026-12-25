@@ -213,7 +213,7 @@ test "return-from and go reach only a block or tag written around them" {
 
 test "conditions for failures inside the implementation report what failed" {
     const checked = try runCorpus("condition-reports", @embedFile("lisp/condition-reports.lisp"));
-    try testing.expectEqual(@as(u32, 37), checked);
+    try testing.expectEqual(@as(u32, 38), checked);
 }
 
 test "do, dolist, dotimes and psetq corpus" {
@@ -268,7 +268,7 @@ test "pretty printer corpus" {
 
 test "environment corpus" {
     const checked = try runCorpus("environment", @embedFile("lisp/environment-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 60), checked);
+    try testing.expectEqual(@as(u32, 61), checked);
 }
 
 test "stack exhaustion corpus" {
