@@ -14,6 +14,7 @@ const ir = @import("ir.zig");
 pub const bytecode = @import("bytecode.zig");
 pub const fasl = @import("fasl.zig");
 pub const vm = @import("vm.zig");
+pub const executable_memory = @import("executable_memory.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;

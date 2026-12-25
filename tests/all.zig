@@ -97,6 +97,7 @@ comptime {
     _ = @import("builtins/ansi_do_tests_test.zig");
     _ = @import("builtins/image_test.zig");
     _ = @import("builtins/compile_file_test.zig");
+    _ = @import("codegen/executable_memory_test.zig");
     _ = @import("repl/repl_test.zig");
     _ = @import("repl/debugger_test.zig");
     _ = @import("lisp_corpus_test.zig");
