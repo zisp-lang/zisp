@@ -335,6 +335,17 @@ test "Quicklisp installs from quicklisp.lisp, and quickload downloads and loads 
     try testing.expect(std.mem.endsWith(u8, outcome.stdout, "\n(1 2 3)\n"));
 }
 
+test "alexandria's test suite passes, interpreted and compiled" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell("XDG_CACHE_HOME=\"$PWD/$1\" \"$0\" -q --batch --load tests/alexandria/run-tests.lisp", dir);
+    defer outcome.deinit();
+    try testing.expectEqualStrings("", outcome.stderr);
+    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, outcome.stdout, "No tests failed."));
+}
+
 test "a script reads the lines piped to it from *standard-input*" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

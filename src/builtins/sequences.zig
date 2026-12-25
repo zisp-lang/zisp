@@ -39,11 +39,11 @@ pub fn registerSequences(ev: *Evaluator) !void {
     _ = try ev.defineNative("POSITION-IF", &positionIfFn);
     _ = try ev.defineNative("POSITION-IF-NOT", &positionIfNotFn);
     _ = try ev.defineNative("REMOVE", &removeFn);
-    _ = try ev.defineNative("DELETE", &removeFn);
+    _ = try ev.defineNative("DELETE", &deleteFn);
     _ = try ev.defineNative("REMOVE-IF", &removeIfFn);
-    _ = try ev.defineNative("DELETE-IF", &removeIfFn);
+    _ = try ev.defineNative("DELETE-IF", &deleteIfFn);
     _ = try ev.defineNative("REMOVE-IF-NOT", &removeIfNotFn);
-    _ = try ev.defineNative("DELETE-IF-NOT", &removeIfNotFn);
+    _ = try ev.defineNative("DELETE-IF-NOT", &deleteIfNotFn);
     _ = try ev.defineNative("SUBSTITUTE", &substituteFn);
     _ = try ev.defineNative("NSUBSTITUTE", &nsubstituteFn);
     _ = try ev.defineNative("SORT", &sortFn);
@@ -604,6 +604,8 @@ const SearchSpec = struct {
     negate: bool = false,
     want: ?Want,
     allowed: OptionSet,
+    /// Whether a list loses its marked conses in place, as `delete` does.
+    splices: bool = false,
 };
 
 fn findFn(p: *anyopaque, args: []const Value) Error!Value {
@@ -709,7 +711,54 @@ fn removeWith(ev: *Evaluator, args: []const Value, spec: SearchSpec) Error!Value
     @memset(marks, false);
 
     try markMatches(ev, elements.items.items, options, matcher, marks);
+    if (spec.splices and elements.kind == .list) return spliceMarked(ev, args[1], marks);
     return removeMarked(ev, elements, marks);
+}
+
+/// `list` with the conses whose elements are marked taken out of it.
+fn spliceMarked(ev: *Evaluator, list: Value, marks: []const bool) Value {
+    var head = value.NIL;
+    var previous = value.NIL;
+    var rest = list;
+    for (marks) |marked| {
+        const next = heap.cdr(rest);
+        if (marked) {
+            if (previous.isCons()) heap.setCdr(ev.heap, previous, next);
+        } else {
+            if (!previous.isCons()) head = rest;
+            previous = rest;
+        }
+        rest = next;
+    }
+    return head;
+}
+
+fn deleteFn(p: *anyopaque, args: []const Value) Error!Value {
+    return removeWith(evaluator(p), args, .{
+        .predicate = false,
+        .want = null,
+        .allowed = REMOVE_ITEM_OPTIONS,
+        .splices = true,
+    });
+}
+
+fn deleteIfFn(p: *anyopaque, args: []const Value) Error!Value {
+    return removeWith(evaluator(p), args, .{
+        .predicate = true,
+        .want = null,
+        .allowed = REMOVE_PREDICATE_OPTIONS,
+        .splices = true,
+    });
+}
+
+fn deleteIfNotFn(p: *anyopaque, args: []const Value) Error!Value {
+    return removeWith(evaluator(p), args, .{
+        .predicate = true,
+        .negate = true,
+        .want = null,
+        .allowed = REMOVE_PREDICATE_OPTIONS,
+        .splices = true,
+    });
 }
 
 fn removeFn(p: *anyopaque, args: []const Value) Error!Value {

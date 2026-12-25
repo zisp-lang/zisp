@@ -63,3 +63,12 @@
 (equal (handler-case (length 5) (type-error (c) (type-error-datum c))) 5)
 (equal (handler-case (reverse '(1 . 2)) (type-error (c) (type-error-datum c))) 2)
 (typep (handler-case (fill (vector 1 2) 0 :end -1) (type-error (c) c)) 'type-error)
+;; delete, delete-if and delete-if-not take the deleted conses out of the
+;; list they are given, which still holds the rest from its first kept cons.
+(let* ((bins (list 4 7 4 9)) (first-cons bins))
+  (and (equal (delete 4 bins) '(7 9)) (equal first-cons '(4 7 9))))
+(let* ((bins (list 3 6 8 5)) (second-cons (cdr bins)))
+  (and (equal (delete-if #'oddp bins) '(6 8)) (equal second-cons '(6 8))))
+(let* ((bins (list 2 3 4 5)) (first-cons bins))
+  (and (equal (delete-if-not #'evenp bins :count 1) '(2 4 5)) (equal first-cons '(2 4 5))))
+(null (delete 1 (list 1 1)))

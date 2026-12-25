@@ -208,6 +208,8 @@ zisp is MIT-licensed. See [LICENSE](LICENSE). The ansi-test suite under
 `vendor/ansi-test/` is GPL. The repository refers to it as a submodule and
 does not include its files. The copies of ASDF in `vendor/asdf/`, of the Quicklisp installer and
 client in `vendor/quicklisp-bootstrap/` and `vendor/quicklisp-client/`,
-and of alexandria in `vendor/alexandria/` keep their own licenses: ASDF's
-is at the top of `vendor/asdf/header.lisp`, Quicklisp's are the
-`LICENSE.txt` files, and alexandria's is `vendor/alexandria/LICENCE`.
+of alexandria in `vendor/alexandria/`, and of rt in `vendor/rt/` keep
+their own licenses: ASDF's is at the top of `vendor/asdf/header.lisp`,
+Quicklisp's are the `LICENSE.txt` files, alexandria's is
+`vendor/alexandria/LICENCE`, and rt's is at the top of
+`vendor/rt/rt.lisp`.

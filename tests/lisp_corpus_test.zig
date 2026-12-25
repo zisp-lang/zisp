@@ -233,7 +233,7 @@ test "list and plist corpus" {
 
 test "sequence corpus" {
     const checked = try runCorpus("sequence", @embedFile("lisp/sequence-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 56), checked);
+    try testing.expectEqual(@as(u32, 60), checked);
 }
 
 test "handler-case corpus" {

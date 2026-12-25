@@ -601,7 +601,7 @@ The Common Lisp Object System. Large, but mostly implementable in Lisp once the 
   - [x] 7.5.1. `print-object` as the universal printer hook. The Phase 1 printer is rewritten to dispatch through `print-object` for ALL recursive printing — top-level, nested in lists, nested in vectors, nested as slot values of other instances, inside `format` `~A`/`~S` directives. Acceptance: defining `(defmethod print-object ((x my-class) stream) (format stream "<MY ~A>" (slot-value x 'name)))` causes that method to fire in all 5 contexts; `tests/lisp/print-object-dispatch.lisp` asserts the literal output for each. NOT bail-able to "top-level dispatch only" — the recursive contexts are the test
   - [x] 7.5.2. `describe`, `describe-object`
   - [x] 7.5.3. `describe` of a structure instance lists each slot with its value, as it does for a CLOS instance. Acceptance: `(describe (make-s :a 1))` after `(defstruct s a)` prints a line with `A` and `1`
-- [ ] 7.6. Loading libraries with ASDF and Quicklisp
+- [x] 7.6. Loading libraries with ASDF and Quicklisp
   - [x] 7.6.1. A function returns the value of an environment variable, or NIL when it is unset. Acceptance: a test run with a variable set reads its value, and reads NIL for an unset one
   - [x] 7.6.2. A function runs another program with arguments, waits for it, and returns its exit code, with its output available as a string or a stream. Acceptance: running `/bin/echo` with the argument `hi` returns exit code 0 and the output `hi` followed by a newline, and a program that exits with 3 returns 3
   - [x] 7.6.3. UIOP has zisp support for the functions it implements per implementation (environment variables, running programs, command-line arguments, quitting, directory listing). Acceptance: the UIOP tests in ASDF's repository pass under zisp
@@ -609,7 +609,7 @@ The Common Lisp Object System. Large, but mostly implementable in Lisp once the 
     - [x] 7.6.3.2. UIOP's `launch-program` works under zisp: a process started without waiting, its input, output and error output as streams, its status, waiting for it and terminating it. Acceptance: `test-run-program-unix.script`, with zisp added to the implementations it runs on, passes under `tests/run-uiop-tests.sh`
   - [x] 7.6.4. `(require "asdf")` loads ASDF, and `asdf:load-system` loads a system defined with `defsystem`. Acceptance: a test system of three files, one depending on the other two, loads in dependency order and its function returns the value shown
   - [x] 7.6.5. Quicklisp installs from `quicklisp.lisp` and `(ql:quickload "alexandria")` loads alexandria. Acceptance: in a fresh zisp, the install and the quickload finish without an error and `(alexandria:flatten '((1 2) (3)))` returns `(1 2 3)`
-  - [ ] 7.6.6. alexandria's own test suite passes under zisp. Acceptance: every test in alexandria's suite passes, run from a copy of alexandria in `vendor/`
+  - [x] 7.6.6. alexandria's own test suite passes under zisp. Acceptance: every test in alexandria's suite passes, run from a copy of alexandria in `vendor/`
 
 Exit criteria: can load a non-trivial CLOS-using library from Quicklisp (e.g. `alexandria`).
 
