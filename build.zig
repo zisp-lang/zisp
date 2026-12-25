@@ -133,6 +133,20 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zisp_exe", .module = exe_options.createModule() },
         },
     });
+    // The encoder tests compare against what `zig cc` assembles from
+    // tests/codegen/<arch>.s.
+    for ([_]std.Target.Cpu.Arch{ .aarch64, .x86_64 }) |arch| {
+        const assembled = b.addObject(.{
+            .name = b.fmt("assembled-{s}", .{@tagName(arch)}),
+            .root_module = b.createModule(.{
+                .target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux }),
+                .optimize = .Debug,
+            }),
+        });
+        assembled.root_module.addAssemblyFile(b.path(b.fmt("tests/codegen/{s}.s", .{@tagName(arch)})));
+        const text = b.addObjCopy(assembled.getEmittedBin(), .{ .format = .binary, .only_section = ".text", .basename = b.fmt("assembled-{s}.bin", .{@tagName(arch)}) });
+        test_module.addAnonymousImport(b.fmt("assembled-{s}", .{@tagName(arch)}), .{ .root_source_file = text.getOutput() });
+    }
     const tests = b.addTest(.{
         .root_module = test_module,
         .test_runner = .{ .path = b.path("tests/test_runner.zig"), .mode = .simple },
