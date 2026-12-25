@@ -868,6 +868,41 @@ test "disassemble lists a typed loop with fixnum instructions as the golden file
     try testing.expectEqualStrings(@embedFile("../disassemble-golden/sum-below.expected"), fx.aw.written());
 }
 
+/// The IR of the function the `defun` at the top of `path` defines.
+fn irOfDefun(fx: *Fixture, path: []const u8) ![]const u8 {
+    const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, testing.allocator, .unlimited);
+    defer testing.allocator.free(source);
+    var tk = zisp.reader.Source.init(source);
+    var rd = zisp.reader.Reader.init(&tk, &fx.heap, &fx.interner);
+    const form = (try rd.read()).?;
+    const name = heap_mod.car(heap_mod.cdr(form));
+    const params = heap_mod.car(heap_mod.cdr(heap_mod.cdr(form)));
+    var declarations: std.ArrayList(Value) = .empty;
+    defer declarations.deinit(testing.allocator);
+    var forms = heap_mod.cdr(heap_mod.cdr(heap_mod.cdr(form)));
+    while (heap_mod.car(forms).isCons() and heap_mod.car(heap_mod.car(forms)).equalsRaw(try fx.interner.intern("DECLARE"))) : (forms = heap_mod.cdr(forms)) {
+        try declarations.append(testing.allocator, heap_mod.car(forms));
+    }
+    const block = try fx.heap.allocCons(try fx.interner.intern("BLOCK"), try fx.heap.allocCons(name, forms));
+    try declarations.append(testing.allocator, block);
+    const body = try fx.heap.list(declarations.items);
+    fx.aw.clearRetainingCapacity();
+    try zisp.compiler.writeIr(&fx.ev, symbol_mod.symbol(name).name, params, body, &fx.aw.writer);
+    return fx.aw.written();
+}
+
+test "a typed loop builds the IR of the golden file, with phis for its variables" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try testing.expectEqualStrings(@embedFile("../disassemble-golden/sum-below.ir"), try irOfDefun(fx, "tests/disassemble-golden/sum-below.lisp"));
+}
+
+test "a float dot product keeps its running sum unboxed in the IR of the golden file" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try testing.expectEqualStrings(@embedFile("../disassemble-golden/dot-product.ir"), try irOfDefun(fx, "tests/disassemble-golden/dot-product.lisp"));
+}
+
 /// Whether `form`, with `{s}` replaced by the path of a file holding
 /// `data`, evaluates to t.
 fn expectTrueWithFile(data: []const u8, comptime form: []const u8) !void {

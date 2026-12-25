@@ -1,0 +1,8 @@
+(defun dot-product (a b)
+  (declare (simple-vector a b))
+  (let ((sum 0.0))
+    (declare (single-float sum))
+    (dotimes (i (length a) sum)
+      (declare (fixnum i))
+      (setq sum (+ sum (* (the single-float (svref a i))
+                          (the single-float (svref b i))))))))

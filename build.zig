@@ -87,11 +87,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = build_options_module },
         },
     });
-    if (!freestanding) for (asdf_files) |file| {
-        zisp_module.addAnonymousImport(b.fmt("asdf/{s}", .{file}), .{
-            .root_source_file = b.path(b.fmt("vendor/asdf/{s}", .{file})),
-        });
-    };
+    if (!freestanding) addAsdfImports(b, zisp_module, &asdf_files);
 
     // CLI module — used by the executable; tested separately.
     const cli_module = b.createModule(.{
@@ -367,6 +363,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    addAsdfImports(b, wasi_exe.root_module.import_table.get("zisp").?, &asdf_files);
     wasi_exe.stack_size = @import("src/eval/stack_budget.zig").WASM_STACK_BYTES;
     const wasi_install = b.addInstallArtifact(wasi_exe, .{ .dest_dir = .{ .override = .{ .custom = "wasi" } } });
     const wasi_run = b.addSystemCommand(&.{"env"});
@@ -387,6 +384,7 @@ pub fn build(b: *std.Build) void {
     freestanding_options.addOption(bool, "profile", false);
     freestanding_options.addOption(bool, "freestanding", true);
     freestanding_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    freestanding_options.addOption([]const []const u8, "asdf_files", &.{});
     const web_wasm = b.addExecutable(.{
         .name = "zisp",
         .root_module = b.createModule(.{
@@ -438,5 +436,13 @@ pub fn build(b: *std.Build) void {
     // -Dansi-tests=true: fold ansi-test into the default build.
     if (ansi_tests) {
         b.getInstallStep().dependOn(&ansi_run.step);
+    }
+}
+
+fn addAsdfImports(b: *std.Build, module: *std.Build.Module, files: []const []const u8) void {
+    for (files) |file| {
+        module.addAnonymousImport(b.fmt("asdf/{s}", .{file}), .{
+            .root_source_file = b.path(b.fmt("vendor/asdf/{s}", .{file})),
+        });
     }
 }

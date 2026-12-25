@@ -8,6 +8,8 @@ const function = @import("../eval/function.zig");
 const convert = @import("convert.zig");
 const infer = @import("infer.zig");
 const emit = @import("emit.zig");
+const ir_build = @import("ir_build.zig");
+const ir = @import("ir.zig");
 
 pub const bytecode = @import("bytecode.zig");
 pub const fasl = @import("fasl.zig");
@@ -39,8 +41,31 @@ pub fn compileLambda(ev: *Evaluator, name: ?[]const u8, params: Value, body: Val
     const l = try converter.convertLambda(null, name, params, body, null);
     const result = try infer.run(&converter, l);
     if (defines) |sym| try infer.recordDerivedType(ev, sym, result);
-    const code = try emit.compileFunction(ev, arena.allocator(), l);
+    const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
+    const code = try emit.compileFunction(ev, arena.allocator(), f);
     return function.allocCompiled(ev.heap, code, &.{});
+}
+
+/// Write the IR of `(lambda params . body)`, in the null lexical
+/// environment, as text, once single-floats are unboxed where they can
+/// be.
+pub fn writeIr(ev: *Evaluator, name: ?[]const u8, params: Value, body: Value, w: *std.Io.Writer) Error!void {
+    var arena = std.heap.ArenaAllocator.init(ev.allocator);
+    defer arena.deinit();
+    const pins = ev.pinMark();
+    defer ev.unpinTo(pins);
+    try ev.pin(params);
+    try ev.pin(body);
+    const chains = try ev.env.saveChains();
+    defer ev.env.restoreChains(chains);
+    ev.env.top_value = null;
+    ev.env.top_function = null;
+    var converter = try convert.Converter.init(ev, arena.allocator());
+    const l = try converter.convertLambda(null, name, params, body, null);
+    _ = try infer.run(&converter, l);
+    const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
+    try ir.selectRepresentations(f, arena.allocator());
+    f.write(w, arena.allocator()) catch return Error.OutOfMemory;
 }
 
 /// Evaluate `form` by compiling it as the body of a function of no

@@ -1,135 +1,337 @@
-//! The second pass: bytecode for one function of the tree the first pass
-//! built, and for each function inside it.
+//! The last pass: bytecode for the IR of one function, and for each
+//! function inside it.
 
 const std = @import("std");
 const value = @import("../runtime/value.zig");
-const heap = @import("../runtime/heap.zig");
 const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const equality = @import("../runtime/equality.zig");
 const bytecode = @import("bytecode.zig");
-const convert = @import("convert.zig");
+const ir = @import("ir.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
 const Error = eval_mod.Error;
 const Op = bytecode.Op;
-const Node = convert.Node;
-const Lambda = convert.Lambda;
-const Var = convert.Var;
-const Target = convert.Target;
+const ValueId = ir.ValueId;
+const BlockId = ir.BlockId;
+const NONE = ir.NONE;
 
-/// Where a form's result goes.
-const Ctx = enum {
-    /// Nowhere: the form runs for its effects.
-    effect,
-    /// On the operand stack, one value.
-    single,
-    /// In the values register, every value.
-    multiple,
-    /// Back to the caller, as the function's result.
-    tail,
+/// One value on the operand stack, and how many entries it counts for.
+const Entry = struct { value: ValueId, width: u32 };
+
+/// Something to do before an instruction: load a value kept in a slot,
+/// or note the stack a block that continues from here starts with.
+const Attachment = struct {
+    seq: u32,
+    load: ValueId = NONE,
+    continued: BlockId = NONE,
+
+    fn lessThan(_: void, a: Attachment, b: Attachment) bool {
+        return a.seq < b.seq;
+    }
 };
 
-const BlockScope = struct {
-    block: *convert.Block,
-    ctx: Ctx,
-    depth: u32,
-    level: u32,
-    end: u32,
-    state_slot: ?u32,
-    tail: bool,
-};
+const Fixup = struct { index: usize, block: BlockId, whole_word: bool };
 
-const TagbodyScope = struct {
-    tagbody: *convert.Tagbody,
-    depth: u32,
-    level: u32,
-    labels: []u32,
-    state_slot: ?u32,
-};
+const Store = struct { at: usize, op: Op, operand: u32 };
 
-/// Something an exit to an enclosing block or tag passes through.
-const Scope = union(enum) {
-    block: BlockScope,
-    tagbody: TagbodyScope,
-    handler,
-    special,
-    unknown_depth,
-};
+/// The passes over the blocks: the first finds the stack each block
+/// starts with, the second how much code each block has, and the third
+/// writes it.
+const Pass = enum { entries, sizes, emit };
 
-const Fixup = struct { index: usize, label: u32, whole_word: bool };
+/// Bytecode for `f`, and for every function inside it.
+pub fn compileFunction(ev: *Evaluator, arena: std.mem.Allocator, f: *ir.Function) Error!*bytecode.Code {
+    try ir.selectRepresentations(f, arena);
+    var low: Lowering = .{ .ev = ev, .arena = arena, .f = f };
+    try low.prepare();
+    low.pass = .entries;
+    try low.run();
+    low.pass = .sizes;
+    try low.run();
+    try low.layOut();
+    low.pass = .emit;
+    try low.run();
+    return low.finish();
+}
 
-pub const Emitter = struct {
+const Lowering = struct {
     ev: *Evaluator,
     arena: std.mem.Allocator,
-    lambda: *Lambda,
-    words: std.ArrayListUnmanaged(u32) = .empty,
-    constants: std.ArrayListUnmanaged(Value) = .empty,
-    tables: std.ArrayListUnmanaged([]u32) = .empty,
-    labels: std.ArrayListUnmanaged(?u32) = .empty,
-    fixups: std.ArrayListUnmanaged(Fixup) = .empty,
-    slot_names: std.ArrayListUnmanaged(Value) = .empty,
-    function_slots: std.ArrayListUnmanaged(u32) = .empty,
-    scopes: std.ArrayListUnmanaged(Scope) = .empty,
+    f: *ir.Function,
+    pass: Pass = .entries,
+    live: []bool = &.{},
+    uses: []u32 = &.{},
+    attachments: []std.ArrayListUnmanaged(Attachment) = &.{},
+    entry: []?[]Entry = &.{},
+    body_words: []u32 = &.{},
+    /// Each block's place in the layout.
+    position: []u32 = &.{},
+    /// For each place in the layout, the place of the next block that
+    /// has code, or the layout's length.
+    next_code: []u32 = &.{},
+    empty: []bool = &.{},
+    states: std.AutoHashMapUnmanaged(u32, []Entry) = .empty,
+    templates: std.AutoHashMapUnmanaged(*ir.Function, Value) = .empty,
+
+    stack: std.ArrayListUnmanaged(Entry) = .empty,
     depth: u32 = 0,
     max_depth: u32 = 0,
-    level: u32 = 0,
+    words: std.ArrayListUnmanaged(u32) = .empty,
+    constants: std.ArrayListUnmanaged(Value) = .empty,
+    tables: std.ArrayListUnmanaged([]BlockId) = .empty,
+    labels: []u32 = &.{},
+    fixups: std.ArrayListUnmanaged(Fixup) = .empty,
     call_sites: u32 = 0,
     positions: std.ArrayListUnmanaged(bytecode.Position) = .empty,
     source_file: ?[]const u8 = null,
+    last_store: ?Store = null,
+    block: BlockId = 0,
+    layout_index: u32 = 0,
+    block_start: usize = 0,
+    /// A `not` left for the branch after it to test with `jump_if_true`.
+    negated: bool = false,
 
-    // --- low-level emission ---
+    // --- before the passes ---
 
-    fn emit(self: *Emitter, op: Op, a: u32) Error!void {
-        try self.words.append(self.arena, bytecode.encode(op, a));
+    fn prepare(self: *Lowering) Error!void {
+        const f = self.f;
+        for (f.insts.items) |*inst| {
+            switch (inst.op) {
+                .box_sf, .unbox_sf, .box_bool => if (!inst.erased) {
+                    inst.erased = true;
+                    try f.aliases.put(self.arena, inst.result, inst.operands[0].value);
+                },
+                else => {},
+            }
+        }
+        self.live = try f.reachable(self.arena);
+        self.uses = try ir.countUses(f, self.arena);
+        const block_count = f.blocks.items.len;
+        self.attachments = try self.arena.alloc(std.ArrayListUnmanaged(Attachment), f.insts.items.len);
+        @memset(self.attachments, .empty);
+        self.entry = try self.arena.alloc(?[]Entry, block_count);
+        @memset(self.entry, null);
+        self.entry[f.layout.items[0]] = &.{};
+        self.body_words = try self.arena.alloc(u32, block_count);
+        @memset(self.body_words, 1);
+        self.labels = try self.arena.alloc(u32, block_count);
+        self.position = try self.arena.alloc(u32, block_count);
+        for (f.layout.items, 0..) |b, i| self.position[b] = @intCast(i);
+        for (f.insts.items) |*inst| {
+            if (inst.erased or inst.op == .branch_unbound) continue;
+            for (inst.operands) |operand| try self.attachLoad(operand.value, operand.point);
+        }
+        for (f.blocks.items, 0..) |*block, b| {
+            if (block.continues) |p| try self.attach(p, .{ .seq = p.seq, .continued = @intCast(b) });
+            if (self.stackPhi(@intCast(b))) |phi| {
+                for (phi.incoming.items) |in| try self.attachLoad(in.value, in.point);
+            }
+        }
+        for (self.attachments) |*list| std.mem.sort(Attachment, list.items, {}, Attachment.lessThan);
     }
 
-    fn word(self: *Emitter, w: u32) Error!void {
-        try self.words.append(self.arena, w);
+    fn attach(self: *Lowering, p: ir.Point, a: Attachment) Error!void {
+        try self.attachments[p.before].append(self.arena, a);
     }
 
-    fn grow(self: *Emitter, n: u32) void {
-        self.depth += n;
+    fn attachLoad(self: *Lowering, v: ValueId, p: ir.Point) Error!void {
+        const resolved = self.f.resolve(v);
+        if (self.f.values.items[resolved].slot == NONE) return;
+        try self.attach(p, .{ .seq = p.seq, .load = resolved });
+    }
+
+    /// The phi of `b` whose value control brings on the stack.
+    fn stackPhi(self: *const Lowering, b: BlockId) ?*ir.Phi {
+        for (self.f.blocks.items[b].phis.items) |*phi| {
+            const info = self.f.values.items[phi.result];
+            if (info.slot != NONE) continue;
+            if (info.repr.isWord() or info.repr == .pending) return phi;
+        }
+        return null;
+    }
+
+    /// Which blocks hold no code, so that a jump over them to the block
+    /// after is left out.
+    fn layOut(self: *Lowering) Error!void {
+        const layout = self.f.layout.items;
+        self.next_code = try self.arena.alloc(u32, layout.len);
+        self.empty = try self.arena.alloc(bool, self.f.blocks.items.len);
+        @memset(self.empty, false);
+        var next: u32 = @intCast(layout.len);
+        var i = layout.len;
+        while (i > 0) {
+            i -= 1;
+            const b = layout[i];
+            self.next_code[i] = next;
+            if (!self.live[b]) continue;
+            const term = self.f.terminator(b);
+            self.empty[b] = self.body_words[b] == 0 and term.op == .jump and self.landsAt(term.targets[0]) == next;
+            if (!self.empty[b]) next = @intCast(i);
+        }
+    }
+
+    /// The place in the layout of the code a jump to `b` goes to.
+    fn landsAt(self: *const Lowering, b: BlockId) u32 {
+        const at = self.position[b];
+        return if (self.empty[b]) self.next_code[at] else at;
+    }
+
+    fn isNext(self: *const Lowering, b: BlockId) bool {
+        return self.landsAt(b) == self.next_code[self.layout_index];
+    }
+
+    // --- one pass ---
+
+    fn run(self: *Lowering) Error!void {
+        self.words.clearRetainingCapacity();
+        self.tables.clearRetainingCapacity();
+        self.fixups.clearRetainingCapacity();
+        self.positions.clearRetainingCapacity();
+        self.states.clearRetainingCapacity();
+        self.call_sites = 0;
+        self.max_depth = 0;
+        for (self.f.layout.items, 0..) |b, i| {
+            if (self.pass == .emit and !self.live[b]) continue;
+            self.block = b;
+            self.layout_index = @intCast(i);
+            self.labels[b] = @intCast(self.words.items.len);
+            self.last_store = null;
+            self.block_start = self.words.items.len;
+            self.stack.clearRetainingCapacity();
+            try self.stack.appendSlice(self.arena, self.entry[b].?);
+            self.depth = 0;
+            for (self.stack.items) |e| self.depth += e.width;
+            self.noteDepth();
+            const insts = self.f.blocks.items[b].insts.items;
+            var skip: usize = 0;
+            for (insts, 0..) |id, at| {
+                for (self.attachments[id].items) |a| {
+                    if (a.load != NONE) {
+                        try self.load(a.load);
+                    } else if (self.pass == .entries and self.entry[a.continued] == null) {
+                        self.entry[a.continued] = try self.copyStack();
+                    }
+                }
+                if (skip > 0) {
+                    skip -= 1;
+                    continue;
+                }
+                const inst = &self.f.insts.items[id];
+                if (inst.erased) continue;
+                skip = try self.lower(inst, insts[at + 1 ..]);
+            }
+        }
+    }
+
+    fn copyStack(self: *Lowering) Error![]Entry {
+        return self.arena.dupe(Entry, self.stack.items);
+    }
+
+    fn noteDepth(self: *Lowering) void {
         if (self.depth > self.max_depth) self.max_depth = self.depth;
     }
 
-    fn shrink(self: *Emitter, n: u32) void {
-        std.debug.assert(self.depth >= n);
-        self.depth -= n;
+    fn push(self: *Lowering, v: ValueId, width: u32) Error!void {
+        try self.stack.append(self.arena, .{ .value = v, .width = width });
+        self.depth += width;
+        self.noteDepth();
     }
 
-    fn newLabel(self: *Emitter) Error!u32 {
-        try self.labels.append(self.arena, null);
-        return @intCast(self.labels.items.len - 1);
+    fn pop(self: *Lowering) void {
+        const e = self.stack.pop().?;
+        self.depth -= e.width;
     }
 
-    fn place(self: *Emitter, label: u32) void {
-        self.labels.items[label] = @intCast(self.words.items.len);
+    /// Take the operands of `inst` that are on the stack off it.
+    fn consume(self: *Lowering, inst: *const ir.Inst) void {
+        var count: usize = 0;
+        for (inst.operands) |o| {
+            if (self.onStack(o.value)) count += 1;
+        }
+        std.debug.assert(self.stack.items.len >= count);
+        const base = self.stack.items.len - count;
+        var at = base;
+        for (inst.operands) |o| {
+            const v = self.f.resolve(o.value);
+            if (!self.onStack(v)) continue;
+            std.debug.assert(self.stack.items[at].value == v);
+            at += 1;
+        }
+        while (self.stack.items.len > base) self.pop();
     }
 
-    fn emitJump(self: *Emitter, op: Op, label: u32) Error!void {
-        try self.fixups.append(self.arena, .{ .index = self.words.items.len, .label = label, .whole_word = false });
-        try self.emit(op, 0);
+    fn onStack(self: *const Lowering, v: ValueId) bool {
+        return switch (self.f.values.items[self.f.resolve(v)].repr) {
+            .mv => false,
+            else => true,
+        };
     }
 
-    fn labelWord(self: *Emitter, label: u32) Error!void {
-        try self.fixups.append(self.arena, .{ .index = self.words.items.len, .label = label, .whole_word = true });
+    /// Push `inst`'s result, and store it where it is kept, or drop it
+    /// when nothing uses it.
+    fn pushResult(self: *Lowering, inst: *const ir.Inst) Error!void {
+        const v = inst.result;
+        try self.push(v, 1);
+        const slot = self.f.values.items[v].slot;
+        if (slot != NONE) {
+            try self.emitStore(.store_local, slot);
+            self.pop();
+        } else if (self.uses[v] == 0) {
+            try self.emit(.pop, 0);
+            self.pop();
+        }
+    }
+
+    fn load(self: *Lowering, v: ValueId) Error!void {
+        try self.emitLoad(.load_local, .store_local, self.f.values.items[v].slot);
+        try self.push(v, 1);
+    }
+
+    // --- words ---
+
+    fn emit(self: *Lowering, op: Op, a: u32) Error!void {
+        try self.words.append(self.arena, bytecode.encode(op, a));
+    }
+
+    fn word(self: *Lowering, w: u32) Error!void {
+        try self.words.append(self.arena, w);
+    }
+
+    fn emitStore(self: *Lowering, op: Op, a: u32) Error!void {
+        try self.emit(op, a);
+        self.last_store = .{ .at = self.words.items.len - 1, .op = op, .operand = a };
+    }
+
+    /// Load what the instruction just written stored with `dup` and the
+    /// store instead.
+    fn emitLoad(self: *Lowering, op: Op, store_op: Op, a: u32) Error!void {
+        if (self.last_store) |s| {
+            if (s.at == self.words.items.len - 1 and s.op == store_op and s.operand == a) {
+                self.words.items[s.at] = bytecode.encode(.dup, 0);
+                try self.emit(store_op, a);
+                self.last_store = null;
+                return;
+            }
+        }
+        try self.emit(op, a);
+    }
+
+    fn labelWord(self: *Lowering, b: BlockId) Error!void {
+        if (self.pass == .emit) try self.fixups.append(self.arena, .{ .index = self.words.items.len, .block = b, .whole_word = true });
         try self.word(0);
     }
 
-    fn allocSlot(self: *Emitter, name: Value) Error!u32 {
-        try self.slot_names.append(self.arena, name);
-        return @intCast(self.slot_names.items.len - 1);
-    }
-
-    fn hiddenSlot(self: *Emitter) Error!u32 {
-        return self.allocSlot(.{ .raw = 0 });
+    fn emitJump(self: *Lowering, op: Op, b: BlockId) Error!void {
+        if (self.pass == .emit) try self.fixups.append(self.arena, .{ .index = self.words.items.len, .block = b, .whole_word = false });
+        try self.emit(op, 0);
     }
 
     /// The pool entry for `v`. Constants that are `eql` share one, since
     /// `compile` keeps a literal the identical object it was in the form.
-    fn constant(self: *Emitter, v: Value) Error!u32 {
+    fn constant(self: *Lowering, v: Value) Error!u32 {
+        if (self.pass != .emit) return 0;
         for (self.constants.items, 0..) |held, i| {
             if (equality.eql(held, v)) return @intCast(i);
         }
@@ -137,459 +339,28 @@ pub const Emitter = struct {
         return @intCast(self.constants.items.len - 1);
     }
 
-    fn loadConstant(self: *Emitter, v: Value) Error!void {
-        if (v.equalsRaw(value.NIL)) {
+    fn freshConstant(self: *Lowering, v: Value) Error!u32 {
+        if (self.pass != .emit) return 0;
+        try self.constants.append(self.arena, v);
+        return @intCast(self.constants.items.len - 1);
+    }
+
+    fn loadConstant(self: *Lowering, k: Value) Error!void {
+        if (k.equalsRaw(value.NIL)) {
             try self.emit(.load_nil, 0);
-        } else if (v.equalsRaw(value.T)) {
+        } else if (k.equalsRaw(value.T)) {
             try self.emit(.load_t, 0);
-        } else if (v.isFixnum() and v.toFixnum() >= bytecode.FIXNUM_IMMEDIATE_MIN and v.toFixnum() <= bytecode.FIXNUM_IMMEDIATE_MAX) {
-            try self.emit(.load_fixnum, bytecode.fixnumOperand(v.toFixnum()));
+        } else if (k.isFixnum() and k.toFixnum() >= bytecode.FIXNUM_IMMEDIATE_MIN and k.toFixnum() <= bytecode.FIXNUM_IMMEDIATE_MAX) {
+            try self.emit(.load_fixnum, bytecode.fixnumOperand(k.toFixnum()));
         } else {
-            try self.emit(.load_const, try self.constant(v));
-        }
-        self.grow(1);
-    }
-
-    /// Send the value on the stack where `ctx` wants it.
-    fn finishSingle(self: *Emitter, ctx: Ctx) Error!void {
-        switch (ctx) {
-            .effect => try self.emit(.pop, 0),
-            .single => return,
-            .multiple => try self.emit(.to_mv, 0),
-            .tail => try self.emit(.@"return", 0),
-        }
-        self.shrink(1);
-    }
-
-    /// Send what the values register holds where `ctx` wants it.
-    fn finishMultiple(self: *Emitter, ctx: Ctx) Error!void {
-        switch (ctx) {
-            .effect, .multiple => {},
-            .single => {
-                try self.emit(.mv_primary, 0);
-                self.grow(1);
-            },
-            .tail => try self.emit(.return_mv, 0),
+            try self.emit(.load_const, try self.constant(k));
         }
     }
 
-    /// Code after a non-local exit never runs, but the depth it is
-    /// emitted at has to read as if the form had produced its result.
-    fn deadResult(self: *Emitter, start: u32, ctx: Ctx) void {
-        self.depth = start;
-        if (ctx == .single) self.grow(1);
-    }
-
-    /// The context the body of a form that binds or establishes
-    /// something runs in. Such a form is never in tail position, since
-    /// what it established has to be undone when its body returns.
-    fn inside(ctx: Ctx) Ctx {
-        return if (ctx == .tail) .multiple else ctx;
-    }
-
-    fn leaveInside(self: *Emitter, ctx: Ctx) Error!void {
-        if (ctx == .tail) try self.emit(.return_mv, 0);
-    }
-
-    // --- variables ---
-
-    fn loadVar(self: *Emitter, v: *const Var) Error!void {
-        if (v.owner == self.lambda) {
-            try self.emit(if (v.boxed()) .load_cell else .load_local, v.slot);
-        } else {
-            try self.emit(if (v.boxed()) .load_closed_cell else .load_closed, self.lambda.closedIndex(v));
-        }
-        self.grow(1);
-    }
-
-    fn storeVar(self: *Emitter, v: *const Var) Error!void {
-        if (v.owner == self.lambda) {
-            try self.emit(if (v.boxed()) .store_cell else .store_local, v.slot);
-        } else {
-            std.debug.assert(v.boxed());
-            try self.emit(.store_closed_cell, self.lambda.closedIndex(v));
-        }
-        self.shrink(1);
-    }
-
-    /// What a closure made here holds for `v`: its cell when it has one.
-    fn loadRaw(self: *Emitter, v: *const Var) Error!void {
-        if (v.owner == self.lambda) {
-            try self.emit(.load_local, v.slot);
-        } else {
-            try self.emit(.load_closed, self.lambda.closedIndex(v));
-        }
-        self.grow(1);
-    }
-
-    /// Check the value on top of the stack is of the type `v` was
-    /// declared with, where the policy asks for that.
-    fn checkVar(self: *Emitter, v: *const Var) Error!void {
-        if (!v.check) return;
-        try self.emit(.check_type, try self.constant(v.declared));
-    }
-
-    /// Bind `target` to the value in `slot`. A lexical variable takes the
-    /// slot over. Returns whether a dynamic binding was made.
-    fn bindFromSlot(self: *Emitter, target: Target, slot: u32) Error!bool {
-        switch (target) {
-            .lexical => |v| {
-                v.slot = slot;
-                self.slot_names.items[slot] = v.sym;
-                if (v.check) {
-                    try self.emit(.load_local, slot);
-                    self.grow(1);
-                    try self.checkVar(v);
-                    try self.emit(.pop, 0);
-                    self.shrink(1);
-                }
-                if (v.boxed()) try self.emit(.make_cell, slot);
-                return false;
-            },
-            .special => |sym| {
-                try self.emit(.load_local, slot);
-                try self.emit(.bind_special, try self.constant(sym));
-                return true;
-            },
-        }
-    }
-
-    /// Bind `target` to the value on top of the stack.
-    fn bindTop(self: *Emitter, target: Target) Error!bool {
-        switch (target) {
-            .lexical => |v| {
-                try self.checkVar(v);
-                v.slot = try self.allocSlot(v.sym);
-                try self.emit(.store_local, v.slot);
-                self.shrink(1);
-                if (v.boxed()) try self.emit(.make_cell, v.slot);
-                return false;
-            },
-            .special => |sym| {
-                try self.emit(.bind_special, try self.constant(sym));
-                self.shrink(1);
-                return true;
-            },
-        }
-    }
-
-    fn slotFor(self: *Emitter, target: Target) Error!u32 {
-        return switch (target) {
-            .lexical => |v| self.allocSlot(v.sym),
-            .special => self.hiddenSlot(),
-        };
-    }
-
-    // --- forms ---
-
-    fn compile(self: *Emitter, n: *Node, ctx: Ctx) Error!void {
-        switch (n.*) {
-            .constant => |v| {
-                if (ctx == .effect) return;
-                try self.loadConstant(v);
-                try self.finishSingle(ctx);
-            },
-            .local_ref => |v| {
-                if (ctx == .effect) return;
-                try self.loadVar(v);
-                try self.finishSingle(ctx);
-            },
-            .the_ => |t| {
-                if (!t.check) return self.compile(t.form, ctx);
-                try self.compile(t.form, .single);
-                try self.emit(.check_type, try self.constant(t.spec));
-                try self.finishSingle(ctx);
-            },
-            .local_set => |set| {
-                try self.compile(set.value, .single);
-                try self.checkVar(set.v);
-                if (ctx != .effect) {
-                    try self.emit(.dup, 0);
-                    self.grow(1);
-                }
-                try self.storeVar(set.v);
-                if (ctx != .effect) try self.finishSingle(ctx);
-            },
-            .global_ref => |sym| {
-                try self.emit(.load_global, try self.constant(sym));
-                self.grow(1);
-                try self.finishSingle(ctx);
-            },
-            .global_set => |set| {
-                try self.compile(set.value, .single);
-                if (ctx != .effect) {
-                    try self.emit(.dup, 0);
-                    self.grow(1);
-                }
-                try self.emit(.store_global, try self.constant(set.sym));
-                self.shrink(1);
-                if (ctx != .effect) try self.finishSingle(ctx);
-            },
-            .function_ref => |sym| {
-                try self.emit(.load_function, try self.constant(sym));
-                self.grow(1);
-                try self.finishSingle(ctx);
-            },
-            .call_global => |call| {
-                for (call.args) |arg| try self.compile(arg, .single);
-                try self.notePosition(call.form);
-                try self.emit(.call_global, try self.constant(call.sym));
-                try self.callTail(@intCast(call.args.len), 0, ctx, .call_global);
-            },
-            .call => |call| {
-                try self.compile(call.callee, .single);
-                for (call.args) |arg| try self.compile(arg, .single);
-                try self.notePosition(call.form);
-                try self.callTail(@intCast(call.args.len), 1, ctx, .call);
-            },
-            .apply => |call| {
-                try self.compile(call.callee, .single);
-                for (call.args) |arg| try self.compile(arg, .single);
-                try self.callTail(@intCast(call.args.len), 1, ctx, .apply);
-            },
-            .primitive => |prim| {
-                for (prim.args) |arg| try self.compile(arg, .single);
-                try self.emit(prim.op, 0);
-                self.shrink(@intCast(prim.args.len));
-                self.grow(1);
-                try self.finishSingle(ctx);
-            },
-            .if_ => |branch| {
-                const otherwise = try self.newLabel();
-                const end = try self.newLabel();
-                try self.compile(branch.test_form, .single);
-                try self.emitJump(.jump_if_nil, otherwise);
-                self.shrink(1);
-                const start = self.depth;
-                try self.compile(branch.then, ctx);
-                const after = self.depth;
-                if (ctx != .tail) try self.emitJump(.jump, end);
-                self.place(otherwise);
-                self.depth = start;
-                try self.compile(branch.otherwise, ctx);
-                std.debug.assert(ctx == .tail or self.depth == after);
-                self.place(end);
-            },
-            .progn => |forms| {
-                if (forms.len == 0) {
-                    var nil_node: Node = .{ .constant = value.NIL };
-                    return self.compile(&nil_node, ctx);
-                }
-                for (forms[0 .. forms.len - 1]) |form| try self.compile(form, .effect);
-                try self.compile(forms[forms.len - 1], ctx);
-            },
-            .let => |let| try self.compileLet(let.sequential, let.bindings, let.body, ctx),
-            .lambda => |l| {
-                try self.makeClosure(l);
-                try self.finishSingle(ctx);
-            },
-            .local_functions => |lf| try self.compileLocalFunctions(lf.recursive, lf.vars, lf.lambdas, lf.body, ctx),
-            .block => |b| try self.compileBlock(b, ctx),
-            .return_from => |r| try self.compileReturnFrom(r.block, r.value, r.exit, ctx),
-            .tagbody => |t| try self.compileTagbody(t, ctx),
-            .go => |g| try self.compileGo(g.tagbody, g.index, g.exit, ctx),
-            .catch_ => |c| {
-                try self.compile(c.tag, .single);
-                const inner = inside(ctx);
-                const land = try self.newLabel();
-                const end = try self.newLabel();
-                self.shrink(1);
-                const start = self.depth;
-                try self.emitJump(.enter_catch, land);
-                try self.word(self.level);
-                try self.withHandler(c.body, .multiple);
-                try self.emit(.leave, 0);
-                try self.emitJump(.jump, end);
-                self.place(land);
-                self.place(end);
-                self.depth = start;
-                try self.finishMultiple(inner);
-                try self.leaveInside(ctx);
-            },
-            .throw => |t| {
-                const start = self.depth;
-                try self.compile(t.tag, .single);
-                try self.compile(t.value, .multiple);
-                try self.emit(.throw, 0);
-                self.deadResult(start, ctx);
-            },
-            .unwind_protect => |u| {
-                const inner = inside(ctx);
-                const cleanup = try self.newLabel();
-                const start = self.depth;
-                try self.emitJump(.enter_cleanup, cleanup);
-                try self.word(self.level);
-                try self.withHandler(u.protected, .multiple);
-                try self.emit(.leave, 0);
-                try self.emit(.save_mv, 0);
-                try self.emit(.load_fixnum, bytecode.fixnumOperand(-1));
-                self.place(cleanup);
-                self.grow(2);
-                try self.scopes.append(self.arena, .unknown_depth);
-                try self.compile(u.cleanup, .effect);
-                _ = self.scopes.pop();
-                try self.emit(.end_cleanup, 0);
-                self.depth = start;
-                try self.finishMultiple(inner);
-                try self.leaveInside(ctx);
-            },
-            .errors => |e| {
-                const inner = inside(ctx);
-                const fail = try self.newLabel();
-                const start = self.depth;
-                try self.emitJump(.enter_errors, fail);
-                try self.word(@backingInt(e.kind));
-                try self.word(self.level);
-                try self.withHandler(e.body, .multiple);
-                try self.emit(.leave, 0);
-                if (e.kind == .catch_error) try self.emit(.errors_ok, 0);
-                self.place(fail);
-                self.depth = start;
-                try self.finishMultiple(inner);
-                try self.leaveInside(ctx);
-            },
-            .values => |forms| {
-                for (forms) |form| try self.compile(form, .single);
-                try self.emit(.values, @intCast(forms.len));
-                self.shrink(@intCast(forms.len));
-                try self.finishMultiple(ctx);
-            },
-            .values_list => |form| {
-                try self.compile(form, .single);
-                try self.emit(.values_list, 0);
-                self.shrink(1);
-                try self.finishMultiple(ctx);
-            },
-            .mv_list => |form| {
-                try self.compile(form, .multiple);
-                try self.emit(.mv_list, 0);
-                self.grow(1);
-                try self.finishSingle(ctx);
-            },
-            .mv_call => |call| {
-                try self.compile(call.callee, .single);
-                const counter = try self.hiddenSlot();
-                try self.emit(.load_fixnum, 0);
-                self.grow(1);
-                try self.emit(.store_local, counter);
-                self.shrink(1);
-                try self.scopes.append(self.arena, .unknown_depth);
-                for (call.args) |arg| {
-                    try self.compile(arg, .multiple);
-                    try self.emit(.mv_spread, counter);
-                }
-                _ = self.scopes.pop();
-                try self.emit(.call_counted, bytecode.callOperand(counter, self.modeFor(ctx)));
-                self.shrink(1);
-                try self.afterCall(ctx);
-            },
-            .mv_prog1 => |m| {
-                try self.compile(m.first, .multiple);
-                try self.emit(.save_mv, 0);
-                self.grow(1);
-                try self.scopes.append(self.arena, .unknown_depth);
-                try self.compile(m.rest, .effect);
-                _ = self.scopes.pop();
-                try self.emit(.restore_mv, 0);
-                self.shrink(1);
-                try self.finishMultiple(ctx);
-            },
-            .mv_bind => |m| {
-                try self.compile(m.form, .multiple);
-                try self.emit(.mv_push, @intCast(m.targets.len));
-                self.grow(@intCast(m.targets.len));
-                var specials: u32 = 0;
-                var i = m.targets.len;
-                while (i > 0) {
-                    i -= 1;
-                    if (try self.bindTop(m.targets[i])) specials += 1;
-                }
-                try self.bodyWithSpecials(m.body, specials, ctx);
-            },
-            .progv => |p| {
-                try self.compile(p.symbols, .single);
-                try self.compile(p.values, .single);
-                const saved = try self.hiddenSlot();
-                try self.emit(.save_dynamic, saved);
-                try self.emit(.progv_bind, 0);
-                self.shrink(2);
-                try self.scopes.append(self.arena, .special);
-                try self.compile(p.body, inside(ctx));
-                _ = self.scopes.pop();
-                try self.emit(.restore_dynamic, saved);
-                try self.leaveInside(ctx);
-            },
-            .destructure => |d| {
-                try self.compile(d.value, .single);
-                const list = try self.hiddenSlot();
-                try self.emit(.store_local, list);
-                self.shrink(1);
-                const scope_mark = self.scopes.items.len;
-                var specials: u32 = 0;
-                try self.emitPattern(d.pattern, list, &specials);
-                self.scopes.shrinkRetainingCapacity(scope_mark);
-                try self.bodyWithSpecials(d.body, specials, ctx);
-            },
-            .interpret => |form| {
-                try self.emit(.interpret, try self.constant(form));
-                try self.finishMultiple(ctx);
-            },
-            .define_function => |d| {
-                try self.makeClosure(d.lambda);
-                try self.emit(.store_function, try self.constant(d.sym));
-                self.shrink(1);
-                if (d.expansion.raw != 0) {
-                    try self.loadConstant(d.sym);
-                    try self.loadConstant(d.expansion);
-                    try self.emit(.call_global, try self.constant(try self.ev.interner.intern("%PUT-INLINE-EXPANSION")));
-                    try self.callTail(2, 0, .effect, .call_global);
-                }
-                var result: Node = .{ .constant = d.result };
-                try self.compile(&result, ctx);
-            },
-            .define_variable => |d| {
-                const k = try self.constant(d.sym);
-                try self.emit(.proclaim, k);
-                try self.word(0);
-                if (d.init) |init| {
-                    const done = try self.newLabel();
-                    if (d.kind == .defvar) {
-                        try self.emitJump(.jump_if_bound, done);
-                        self.words.items[self.words.items.len - 1] = bytecode.encode(.jump_if_bound, k);
-                        self.fixups.items[self.fixups.items.len - 1].whole_word = true;
-                        self.fixups.items[self.fixups.items.len - 1].index = self.words.items.len;
-                        try self.word(0);
-                    }
-                    try self.compile(init, .single);
-                    try self.emit(.store_global, k);
-                    self.shrink(1);
-                    if (d.kind == .defconstant) {
-                        try self.emit(.proclaim, k);
-                        try self.word(1);
-                    }
-                    self.place(done);
-                }
-                var result: Node = .{ .constant = d.sym };
-                try self.compile(&result, ctx);
-            },
-        }
-    }
-
-    /// What a call in `ctx` does with its result. With `(debug 3)` a
-    /// call in tail position still keeps its caller's frame, so a
-    /// backtrace shows every call.
-    fn modeFor(self: *const Emitter, ctx: Ctx) bytecode.Mode {
-        return switch (ctx) {
-            .effect, .single => .single,
-            .multiple => .multiple,
-            .tail => if (self.lambda.policy.debug == 3) .multiple else .tail,
-        };
-    }
-
-    /// Note where the call about to be emitted was written, under
-    /// `(debug 3)`.
-    fn notePosition(self: *Emitter, form: Value) Error!void {
-        if (self.lambda.policy.debug < 3 or form.raw == 0) return;
+    /// Note where the call about to be written was written in the
+    /// source, under `(debug 3)`.
+    fn notePosition(self: *Lowering, form: Value) Error!void {
+        if (self.pass != .emit or self.f.lambda.policy.debug < 3 or form.raw == 0) return;
         const table = self.ev.positions orelse return;
         const pos = table.userPosition(form) orelse return;
         if (self.source_file == null) self.source_file = pos.file;
@@ -600,509 +371,406 @@ pub const Emitter = struct {
         });
     }
 
-    /// Emit the operand of the call just started and account for its
-    /// result. `callee_slots` is 1 when the function sits on the stack
-    /// below its arguments.
-    fn callTail(self: *Emitter, argc: u32, callee_slots: u32, ctx: Ctx, op: Op) Error!void {
-        const operand = bytecode.callOperand(argc, self.modeFor(ctx));
-        if (op == .call_global) {
-            try self.word(operand);
-        } else {
-            try self.emit(op, operand);
-        }
-        if (op == .call or op == .call_global) {
-            try self.word(self.call_sites);
-            self.call_sites += 1;
-        }
-        self.shrink(argc + callee_slots);
-        try self.afterCall(ctx);
+    fn template(self: *Lowering, child: *ir.Function) Error!Value {
+        if (self.pass != .emit) return value.NIL;
+        if (self.templates.get(child)) |held| return held;
+        const code = try compileFunction(self.ev, self.arena, child);
+        const made = try function.allocCompiled(self.ev.heap, code, &.{});
+        try self.ev.pin(made);
+        try self.templates.put(self.arena, child, made);
+        return made;
     }
 
-    fn afterCall(self: *Emitter, ctx: Ctx) Error!void {
-        switch (ctx) {
-            .effect => {
-                self.grow(1);
-                try self.emit(.pop, 0);
-                self.shrink(1);
+    /// Set the stack `b` starts with, the first time an edge reaches it.
+    fn enter(self: *Lowering, b: BlockId, entries: []Entry) void {
+        if (self.pass != .entries) return;
+        if (self.entry[b] == null) self.entry[b] = entries;
+    }
+
+    // --- instructions ---
+
+    /// Write `inst`, and say how many of the instructions after it,
+    /// `rest`, it wrote too.
+    fn lower(self: *Lowering, inst: *ir.Inst, rest: []const ir.InstId) Error!usize {
+        switch (inst.op) {
+            .@"const" => {
+                try self.loadConstant(inst.k);
+                try self.pushResult(inst);
             },
-            .single => self.grow(1),
+            .const_sf => {
+                try self.emit(.load_const, try self.constant(inst.k));
+                try self.pushResult(inst);
+            },
+            .param, .landing, .key_arg, .list_key => {},
+            .rest_arg => try self.emit(.rest_arg, inst.a),
+            .check_keys => {
+                try self.emit(.check_keys, try self.freshConstant(inst.k));
+                try self.word(inst.a);
+            },
+            .pop_list => {
+                try self.emit(.pop_list, inst.a);
+                try self.pushResult(inst);
+            },
+            .check_end => try self.emit(.check_end, inst.a),
+            .check_list_keys => {
+                try self.emit(.check_list_keys, try self.freshConstant(inst.k));
+                try self.word(inst.a);
+                try self.word(inst.b);
+            },
+            .load_slot => {
+                try self.emitLoad(.load_local, .store_local, inst.a);
+                try self.pushResult(inst);
+            },
+            .store_slot => try self.store(inst, .store_local, inst.a),
+            .make_cell => try self.emit(.make_cell, inst.a),
+            .load_cell => {
+                try self.emitLoad(.load_cell, .store_cell, inst.a);
+                try self.pushResult(inst);
+            },
+            .store_cell => try self.store(inst, .store_cell, inst.a),
+            .load_closed => {
+                try self.emit(.load_closed, inst.a);
+                try self.pushResult(inst);
+            },
+            .load_closed_cell => {
+                try self.emitLoad(.load_closed_cell, .store_closed_cell, inst.a);
+                try self.pushResult(inst);
+            },
+            .store_closed_cell => try self.store(inst, .store_closed_cell, inst.a),
+            .load_global => {
+                try self.emitLoad(.load_global, .store_global, try self.constant(inst.k));
+                try self.pushResult(inst);
+            },
+            .store_global => try self.store(inst, .store_global, try self.constant(inst.k)),
+            .load_function => {
+                try self.emit(.load_function, try self.constant(inst.k));
+                try self.pushResult(inst);
+            },
+            .store_function => {
+                self.consume(inst);
+                try self.emit(.store_function, try self.constant(inst.k));
+            },
+            .proclaim => {
+                try self.emit(.proclaim, try self.constant(inst.k));
+                try self.word(inst.a);
+            },
+            .bind_special => {
+                self.consume(inst);
+                try self.emit(.bind_special, try self.constant(inst.k));
+            },
+            .unbind => try self.emit(.unbind, inst.a),
+            .save_dynamic => try self.emit(.save_dynamic, inst.a),
+            .restore_dynamic => try self.emit(.restore_dynamic, inst.a),
+            .save_state => {
+                try self.emit(.save_state, inst.a);
+                try self.states.put(self.arena, inst.a, try self.copyStack());
+            },
+            .progv_bind => {
+                self.consume(inst);
+                try self.emit(.progv_bind, 0);
+            },
+            .make_closure => {
+                self.consume(inst);
+                const made = try self.template(inst.child.?);
+                try self.emit(.make_closure, try self.constant(made));
+                try self.word(@intCast(inst.operands.len));
+                try self.pushResult(inst);
+            },
+            .call, .call_global, .apply, .call_spread => try self.lowerCall(inst),
+            .spread_start => {
+                try self.emit(.load_fixnum, 0);
+                try self.push(NONE, 1);
+                try self.emitStore(.store_local, inst.a);
+                self.pop();
+                try self.push(inst.result, 0);
+            },
+            .spread => {
+                self.consume(inst);
+                try self.emit(.mv_spread, inst.a);
+                try self.push(inst.result, 0);
+            },
+            .to_mv, .values_list => {
+                self.consume(inst);
+                try self.emit(if (inst.op == .to_mv) .to_mv else .values_list, 0);
+            },
+            .values => {
+                self.consume(inst);
+                try self.emit(.values, @intCast(inst.operands.len));
+            },
+            .mv_primary => {
+                try self.emit(.mv_primary, 0);
+                try self.pushResult(inst);
+            },
+            .mv_list => {
+                try self.emit(.mv_list, 0);
+                try self.pushResult(inst);
+            },
+            .mv_ref => {
+                var count: u32 = 1;
+                for (rest) |id| {
+                    const next = &self.f.insts.items[id];
+                    if (next.op != .mv_ref or next.a != count) break;
+                    count += 1;
+                }
+                try self.emit(.mv_push, count);
+                try self.push(inst.result, 1);
+                for (rest[0 .. count - 1]) |id| try self.push(self.f.insts.items[id].result, 1);
+                return count - 1;
+            },
+            .save_mv => {
+                try self.emit(.save_mv, 0);
+                try self.push(inst.result, 1);
+            },
+            .restore_mv => {
+                self.consume(inst);
+                try self.emit(.restore_mv, 0);
+            },
+            .errors_ok => try self.emit(.errors_ok, 0),
+            .enter_block => {
+                try self.emit(.enter_block, inst.a);
+                try self.labelWord(inst.targets[0]);
+                try self.word(inst.b);
+                self.enter(inst.targets[0], try self.copyStack());
+            },
+            .enter_tagbody => {
+                try self.emit(.enter_tagbody, inst.a);
+                try self.word(@intCast(self.tables.items.len));
+                try self.word(inst.b);
+                try self.tables.append(self.arena, inst.table);
+                for (inst.table) |b| self.enter(b, try self.copyStack());
+            },
+            .enter_catch => {
+                self.consume(inst);
+                try self.emitJump(.enter_catch, inst.targets[0]);
+                try self.word(inst.b);
+                self.enter(inst.targets[0], try self.copyStack());
+            },
+            .enter_cleanup => {
+                try self.emitJump(.enter_cleanup, inst.targets[0]);
+                try self.word(inst.b);
+                const phi = self.stackPhi(inst.targets[0]).?;
+                const entries = try self.arena.alloc(Entry, self.stack.items.len + 1);
+                @memcpy(entries[0..self.stack.items.len], self.stack.items);
+                entries[self.stack.items.len] = .{ .value = phi.result, .width = 2 };
+                self.enter(inst.targets[0], entries);
+            },
+            .enter_errors => {
+                try self.emitJump(.enter_errors, inst.targets[0]);
+                try self.word(inst.a);
+                try self.word(inst.b);
+                self.enter(inst.targets[0], try self.copyStack());
+            },
+            .leave => try self.emit(.leave, 0),
+            .unwind => {
+                try self.emit(.unwind, inst.a);
+                try self.word(inst.b | (inst.c << 23));
+                const kept: ?Entry = if (inst.c == 1) self.stack.items[self.stack.items.len - 1] else null;
+                self.stack.clearRetainingCapacity();
+                try self.stack.appendSlice(self.arena, self.states.get(inst.b).?);
+                self.depth = 0;
+                for (self.stack.items) |e| self.depth += e.width;
+                if (kept) |e| try self.push(e.value, e.width);
+            },
+            .pending_normal => {
+                self.consume(inst);
+                try self.emit(.load_fixnum, bytecode.fixnumOperand(-1));
+                try self.push(inst.result, 2);
+            },
+            .end_cleanup => {
+                self.consume(inst);
+                try self.emit(.end_cleanup, 0);
+            },
+            .check_type => {
+                self.consume(inst);
+                try self.emit(.check_type, try self.constant(inst.k));
+                try self.pushResult(inst);
+            },
+            .interpret => try self.emit(.interpret, try self.constant(inst.k)),
+            .copy => {
+                self.consume(inst);
+                try self.pushResult(inst);
+            },
+            .not => {
+                self.consume(inst);
+                if (self.testsNegation(inst, rest)) {
+                    self.negated = true;
+                    try self.push(inst.result, 1);
+                } else {
+                    try self.emit(.not, 0);
+                    try self.pushResult(inst);
+                }
+            },
+            .jump => try self.lowerJump(inst),
+            .branch => {
+                self.consume(inst);
+                const op: Op = if (self.negated) .jump_if_true else .jump_if_nil;
+                self.negated = false;
+                self.endBlock();
+                try self.emitJump(op, inst.targets[1]);
+                if (self.pass != .emit or !self.isNext(inst.targets[0])) try self.emitJump(.jump, inst.targets[0]);
+                try self.enterBoth(inst);
+            },
+            .branch_unbound => {
+                const given = self.f.defining(self.f.resolve(inst.operands[0].value)).?;
+                self.endBlock();
+                switch (given.op) {
+                    .param => try self.emit(.optional_arg, given.a),
+                    .key_arg => {
+                        try self.emit(.key_arg, try self.constant(given.k));
+                        try self.word(self.f.values.items[given.result].slot);
+                    },
+                    else => {
+                        try self.emit(.list_key, try self.constant(given.k));
+                        try self.word(given.a);
+                        try self.word(self.f.values.items[given.result].slot);
+                    },
+                }
+                try self.labelWord(inst.targets[1]);
+                std.debug.assert(self.pass != .emit or self.isNext(inst.targets[0]));
+                try self.enterBoth(inst);
+            },
+            .branch_bound => {
+                self.endBlock();
+                try self.emit(.jump_if_bound, try self.constant(inst.k));
+                try self.labelWord(inst.targets[0]);
+                std.debug.assert(self.pass != .emit or self.isNext(inst.targets[1]));
+                try self.enterBoth(inst);
+            },
+            .branch_atom => {
+                self.endBlock();
+                try self.emit(.jump_if_atom, inst.a);
+                try self.labelWord(inst.targets[0]);
+                std.debug.assert(self.pass != .emit or self.isNext(inst.targets[1]));
+                try self.enterBoth(inst);
+            },
+            .@"return" => {
+                self.consume(inst);
+                self.endBlock();
+                try self.emit(.@"return", 0);
+            },
+            .return_mv => {
+                self.endBlock();
+                try self.emit(.return_mv, 0);
+            },
+            .return_from => {
+                self.consume(inst);
+                self.endBlock();
+                try self.emit(.return_from, 0);
+            },
+            .go => {
+                self.consume(inst);
+                self.endBlock();
+                try self.emit(.go, inst.a);
+            },
+            .throw => {
+                self.consume(inst);
+                self.endBlock();
+                try self.emit(.throw, 0);
+            },
+            .@"unreachable" => std.debug.assert(self.pass != .emit),
+            else => {
+                self.consume(inst);
+                try self.emit(ir.primitiveInstruction(inst.op), 0);
+                try self.pushResult(inst);
+            },
+        }
+        return 0;
+    }
+
+    fn store(self: *Lowering, inst: *const ir.Inst, op: Op, a: u32) Error!void {
+        self.consume(inst);
+        try self.emitStore(op, a);
+    }
+
+    /// Whether the `not` `inst` is tested by the branch right after it
+    /// and nothing else, so the branch can test its operand instead.
+    fn testsNegation(self: *const Lowering, inst: *const ir.Inst, rest: []const ir.InstId) bool {
+        if (rest.len == 0 or self.uses[inst.result] != 1) return false;
+        const next = &self.f.insts.items[rest[0]];
+        if (next.op != .branch or self.attachments[rest[0]].items.len != 0) return false;
+        return self.f.resolve(next.operands[0].value) == inst.result;
+    }
+
+    /// Note that the code of the block ends here but for its last jump.
+    fn endBlock(self: *Lowering) void {
+        self.body_words[self.block] = @intCast(self.words.items.len - self.block_start);
+    }
+
+    fn enterBoth(self: *Lowering, inst: *const ir.Inst) Error!void {
+        self.enter(inst.targets[0], try self.copyStack());
+        self.enter(inst.targets[1], try self.copyStack());
+    }
+
+    fn lowerCall(self: *Lowering, inst: *const ir.Inst) Error!void {
+        self.consume(inst);
+        const argc: u32 = switch (inst.op) {
+            .call, .apply => @intCast(inst.operands.len - 1),
+            .call_global => @intCast(inst.operands.len),
+            else => inst.a,
+        };
+        const operand = bytecode.callOperand(argc, inst.mode);
+        switch (inst.op) {
+            .call_global => {
+                try self.notePosition(inst.form);
+                try self.emit(.call_global, try self.constant(inst.k));
+                try self.word(operand);
+                try self.word(self.call_sites);
+                self.call_sites += 1;
+            },
+            .call => {
+                try self.notePosition(inst.form);
+                try self.emit(.call, operand);
+                try self.word(self.call_sites);
+                self.call_sites += 1;
+            },
+            .apply => try self.emit(.apply, operand),
+            else => try self.emit(.call_counted, operand),
+        }
+        switch (inst.mode) {
+            .single => try self.pushResult(inst),
             .multiple => {},
             // A callee the machine cannot replace the frame with, such
             // as a native, returns here, and this returns what it did.
-            .tail => try self.emit(.return_mv, 0),
-        }
-    }
-
-    fn withHandler(self: *Emitter, body: *Node, ctx: Ctx) Error!void {
-        self.level += 1;
-        try self.scopes.append(self.arena, .handler);
-        try self.compile(body, ctx);
-        _ = self.scopes.pop();
-        self.level -= 1;
-    }
-
-    fn bodyWithSpecials(self: *Emitter, body: *Node, specials: u32, ctx: Ctx) Error!void {
-        if (specials == 0) return self.compile(body, ctx);
-        try self.scopes.append(self.arena, .special);
-        try self.compile(body, inside(ctx));
-        _ = self.scopes.pop();
-        if (ctx == .tail) {
-            try self.emit(.return_mv, 0);
-        } else {
-            try self.emit(.unbind, specials);
-        }
-    }
-
-    fn compileLet(self: *Emitter, sequential: bool, bindings: []convert.Binding, body: *Node, ctx: Ctx) Error!void {
-        var specials: u32 = 0;
-        const scope_mark = self.scopes.items.len;
-        if (sequential) {
-            for (bindings) |b| {
-                try self.compile(b.init, .single);
-                if (try self.bindTop(b.target)) {
-                    if (specials == 0) try self.scopes.append(self.arena, .special);
-                    specials += 1;
-                }
-            }
-        } else {
-            for (bindings) |b| try self.compile(b.init, .single);
-            var i = bindings.len;
-            while (i > 0) {
-                i -= 1;
-                if (try self.bindTop(bindings[i].target)) specials += 1;
-            }
-        }
-        self.scopes.shrinkRetainingCapacity(scope_mark);
-        try self.bodyWithSpecials(body, specials, ctx);
-    }
-
-    fn makeClosure(self: *Emitter, l: *Lambda) Error!void {
-        const code = try compileFunction(self.ev, self.arena, l);
-        const template = try function.allocCompiled(self.ev.heap, code, &.{});
-        try self.ev.pin(template);
-        for (l.captures.items) |v| try self.loadRaw(v);
-        try self.emit(.make_closure, try self.constant(template));
-        try self.word(@intCast(l.captures.items.len));
-        self.shrink(@intCast(l.captures.items.len));
-        self.grow(1);
-    }
-
-    fn compileLocalFunctions(self: *Emitter, recursive: bool, vars: []*Var, lambdas: []*Lambda, body: *Node, ctx: Ctx) Error!void {
-        if (recursive) {
-            for (vars) |v| {
-                v.slot = try self.allocSlot(v.sym);
-                if (v.boxed()) {
-                    try self.emit(.load_nil, 0);
-                    try self.emit(.store_local, v.slot);
-                    try self.emit(.make_cell, v.slot);
-                }
-            }
-            for (vars, lambdas) |v, l| {
-                try self.makeClosure(l);
-                try self.storeVar(v);
-            }
-        } else {
-            for (lambdas) |l| try self.makeClosure(l);
-            var i = vars.len;
-            while (i > 0) {
-                i -= 1;
-                _ = try self.bindTop(.{ .lexical = vars[i] });
-            }
-        }
-        for (vars) |v| try self.function_slots.append(self.arena, v.slot);
-        try self.compile(body, ctx);
-    }
-
-    fn stateSlot(self: *Emitter, needed: bool) Error!?u32 {
-        if (!needed) return null;
-        const slot = try self.hiddenSlot();
-        _ = try self.hiddenSlot();
-        try self.emit(.save_state, slot);
-        return slot;
-    }
-
-    fn compileBlock(self: *Emitter, b: *convert.Block, ctx: Ctx) Error!void {
-        const state_slot = try self.stateSlot(b.needs_state);
-        if (!b.dynamic) {
-            const end = try self.newLabel();
-            try self.scopes.append(self.arena, .{ .block = .{
-                .block = b,
-                .ctx = ctx,
-                .depth = self.depth,
-                .level = self.level,
-                .end = end,
-                .state_slot = state_slot,
-                .tail = ctx == .tail,
-            } });
-            try self.compile(b.body, ctx);
-            _ = self.scopes.pop();
-            self.place(end);
-            return;
-        }
-        const inner = inside(ctx);
-        const id = b.id_var.?;
-        id.slot = try self.hiddenSlot();
-        const land = try self.newLabel();
-        const end = try self.newLabel();
-        const start = self.depth;
-        try self.emit(.enter_block, id.slot);
-        try self.labelWord(land);
-        try self.word(self.level);
-        try self.scopes.append(self.arena, .{ .block = .{
-            .block = b,
-            .ctx = inner,
-            .depth = start,
-            .level = self.level,
-            .end = end,
-            .state_slot = state_slot,
-            .tail = false,
-        } });
-        self.level += 1;
-        try self.compile(b.body, inner);
-        self.level -= 1;
-        _ = self.scopes.pop();
-        try self.emit(.leave, 0);
-        try self.emitJump(.jump, end);
-        self.place(land);
-        self.depth = start;
-        if (inner == .single) {
-            try self.emit(.mv_primary, 0);
-            self.grow(1);
-        }
-        self.place(end);
-        try self.leaveInside(ctx);
-    }
-
-    /// Whether anything between here and the scope at `index` changes
-    /// the stack depth or the dynamic state on the way out.
-    fn crossesState(self: *const Emitter, index: usize) bool {
-        for (self.scopes.items[index + 1 ..]) |scope| {
-            switch (scope) {
-                .handler, .special, .unknown_depth => return true,
-                .block => |b| if (b.block.dynamic) return true,
-                .tagbody => |t| if (t.tagbody.dynamic) return true,
-            }
-        }
-        return false;
-    }
-
-    fn exitTo(self: *Emitter, index: usize, depth: u32, level: u32, state_slot: ?u32, keep: u32) Error!void {
-        if (self.crossesState(index)) {
-            try self.emit(.unwind, level);
-            try self.word(state_slot.? | (keep << 23));
-            return;
-        }
-        const extra = self.depth - depth - keep;
-        if (extra == 0) return;
-        try self.emit(if (keep == 1) .slide else .drop, extra);
-    }
-
-    fn findScope(self: *const Emitter, comptime kind: std.meta.Tag(Scope), ptr: *const anyopaque) usize {
-        var i = self.scopes.items.len;
-        while (i > 0) {
-            i -= 1;
-            const scope = self.scopes.items[i];
-            if (scope != kind) continue;
-            const held: *const anyopaque = switch (kind) {
-                .block => scope.block.block,
-                .tagbody => scope.tagbody.tagbody,
-                else => unreachable,
-            };
-            if (held == ptr) return i;
-        }
-        unreachable;
-    }
-
-    fn compileReturnFrom(self: *Emitter, b: *convert.Block, form: *Node, exit: convert.Exit, ctx: Ctx) Error!void {
-        const start = self.depth;
-        if (exit == .dynamic) {
-            try self.compile(form, .multiple);
-            try self.loadRaw(b.id_var.?);
-            try self.emit(.return_from, 0);
-            self.deadResult(start, ctx);
-            return;
-        }
-        const index = self.findScope(.block, b);
-        const scope = self.scopes.items[index].block;
-        const crosses = self.crossesState(index);
-        if (scope.tail and !crosses) {
-            try self.compile(form, .tail);
-            self.deadResult(start, ctx);
-            return;
-        }
-        // A call made before a special binding is undone is no tail call.
-        try self.compile(form, inside(scope.ctx));
-        try self.exitTo(index, scope.depth, scope.level, scope.state_slot, if (scope.ctx == .single) 1 else 0);
-        if (scope.tail) {
-            try self.emit(.return_mv, 0);
-        } else {
-            try self.emitJump(.jump, scope.end);
-        }
-        self.deadResult(start, ctx);
-    }
-
-    fn compileTagbody(self: *Emitter, t: *convert.Tagbody, ctx: Ctx) Error!void {
-        const state_slot = try self.stateSlot(t.needs_state);
-        const labels = try self.arena.alloc(u32, t.tag_count);
-        for (labels) |*label| label.* = try self.newLabel();
-        const start = self.depth;
-        if (t.dynamic) {
-            const id = t.id_var.?;
-            id.slot = try self.hiddenSlot();
-            try self.emit(.enter_tagbody, id.slot);
-            try self.word(@intCast(self.tables.items.len));
-            try self.word(self.level);
-            try self.tables.append(self.arena, labels);
-            self.level += 1;
-        }
-        try self.scopes.append(self.arena, .{ .tagbody = .{
-            .tagbody = t,
-            .depth = start,
-            .level = self.level,
-            .labels = labels,
-            .state_slot = state_slot,
-        } });
-        for (t.items) |item| switch (item) {
-            .tag => |i| {
-                std.debug.assert(self.depth == start);
-                self.place(labels[i]);
+            .tail => {
+                self.endBlock();
+                try self.emit(.return_mv, 0);
             },
-            .form => |form| try self.compile(form, .effect),
-        };
-        _ = self.scopes.pop();
-        if (t.dynamic) {
-            self.level -= 1;
-            try self.emit(.leave, 0);
-        }
-        var nil_node: Node = .{ .constant = value.NIL };
-        try self.compile(&nil_node, ctx);
-    }
-
-    fn compileGo(self: *Emitter, t: *convert.Tagbody, index: u32, exit: convert.Exit, ctx: Ctx) Error!void {
-        const start = self.depth;
-        if (exit == .dynamic) {
-            try self.loadRaw(t.id_var.?);
-            try self.emit(.go, index);
-            self.deadResult(start, ctx);
-            return;
-        }
-        const scope_index = self.findScope(.tagbody, t);
-        const scope = self.scopes.items[scope_index].tagbody;
-        try self.exitTo(scope_index, scope.depth, scope.level, scope.state_slot, 0);
-        try self.emitJump(.jump, scope.labels[index]);
-        self.deadResult(start, ctx);
-    }
-
-    // --- destructuring ---
-
-    fn noteSpecial(self: *Emitter, made: bool, specials: *u32) Error!void {
-        if (!made) return;
-        if (specials.* == 0) try self.scopes.append(self.arena, .special);
-        specials.* += 1;
-    }
-
-    fn bindPatternFromSlot(self: *Emitter, target: convert.PatternTarget, slot: u32, specials: *u32) Error!void {
-        switch (target) {
-            .target => |t| try self.noteSpecial(try self.bindFromSlot(t, slot), specials),
-            .nested => |p| try self.emitPattern(p, slot, specials),
-            .empty => try self.emit(.check_end, slot),
         }
     }
 
-    fn patternSlot(self: *Emitter, target: convert.PatternTarget) Error!u32 {
-        return switch (target) {
-            .target => |t| self.slotFor(t),
-            else => self.hiddenSlot(),
-        };
-    }
-
-    fn bindPatternTop(self: *Emitter, target: convert.PatternTarget, specials: *u32) Error!void {
-        const slot = try self.patternSlot(target);
-        try self.emit(.store_local, slot);
-        self.shrink(1);
-        try self.bindPatternFromSlot(target, slot, specials);
-    }
-
-    /// Bind `p` against the list in `list`, which is used up as the
-    /// pattern is walked.
-    fn emitPattern(self: *Emitter, p: *convert.Pattern, list: u32, specials: *u32) Error!void {
-        if (p.whole) |whole| {
-            try self.emit(.load_local, list);
-            self.grow(1);
-            try self.bindPatternTop(whole, specials);
+    fn lowerJump(self: *Lowering, inst: *const ir.Inst) Error!void {
+        const target = inst.targets[0];
+        const phi = self.stackPhi(target);
+        var carried: ?Entry = null;
+        if (phi) |p| {
+            const incoming = for (p.incoming.items) |in| {
+                if (in.pred == self.block) break self.f.resolve(in.value);
+            } else unreachable;
+            carried = self.stack.items[self.stack.items.len - 1];
+            std.debug.assert(carried.?.value == incoming);
         }
-        for (p.required) |target| {
-            try self.emit(.pop_list, list);
-            self.grow(1);
-            try self.bindPatternTop(target, specials);
-        }
-        for (p.optional) |opt| {
-            const missing = try self.newLabel();
-            const done = try self.newLabel();
-            const slot = try self.patternSlot(opt.target);
-            const supplied_slot = if (opt.supplied) |s| try self.slotFor(s) else 0;
-            try self.emit(.jump_if_atom, list);
-            try self.labelWord(missing);
-            try self.emit(.pop_list, list);
-            try self.emit(.store_local, slot);
-            if (opt.supplied != null) {
-                try self.emit(.load_t, 0);
-                try self.emit(.store_local, supplied_slot);
+        if (inst.exit) {
+            if (self.entry[target]) |entries| {
+                var target_depth: u32 = 0;
+                for (entries) |e| target_depth += e.width;
+                const extra = self.depth - target_depth;
+                if (extra > 0) try self.emit(if (phi != null) .slide else .drop, extra);
             }
-            try self.emitJump(.jump, done);
-            self.place(missing);
-            try self.compile(opt.init, .single);
-            try self.emit(.store_local, slot);
-            self.shrink(1);
-            if (opt.supplied != null) {
-                try self.emit(.load_nil, 0);
-                try self.emit(.store_local, supplied_slot);
-            }
-            self.place(done);
-            self.grow(1);
-            self.shrink(1);
-            try self.bindPatternFromSlot(opt.target, slot, specials);
-            if (opt.supplied) |s| try self.noteSpecial(try self.bindFromSlot(s, supplied_slot), specials);
+        } else if (self.pass == .entries and self.entry[target] == null) {
+            const entries = try self.copyStack();
+            if (phi) |p| entries[entries.len - 1].value = p.result;
+            self.entry[target] = entries;
         }
-        if (p.rest) |rest| {
-            const slot = try self.patternSlot(rest);
-            try self.emit(.load_local, list);
-            try self.emit(.store_local, slot);
-            self.grow(1);
-            self.shrink(1);
-            try self.bindPatternFromSlot(rest, slot, specials);
-        }
-        if (p.has_key) {
-            try self.emit(.check_list_keys, try self.keywordVector(p.keys));
-            try self.word(list);
-            try self.word(@intFromBool(p.allow_other_keys));
-            for (p.keys) |key| {
-                const found = try self.newLabel();
-                const done = try self.newLabel();
-                const slot = try self.patternSlot(key.target);
-                const supplied_slot = if (key.supplied) |s| try self.slotFor(s) else 0;
-                try self.emit(.list_key, try self.constant(key.keyword));
-                try self.word(list);
-                try self.word(slot);
-                try self.labelWord(found);
-                try self.compile(key.init, .single);
-                try self.emit(.store_local, slot);
-                self.shrink(1);
-                if (key.supplied != null) {
-                    try self.emit(.load_nil, 0);
-                    try self.emit(.store_local, supplied_slot);
-                }
-                try self.emitJump(.jump, done);
-                self.place(found);
-                if (key.supplied != null) {
-                    try self.emit(.load_t, 0);
-                    try self.emit(.store_local, supplied_slot);
-                }
-                self.place(done);
-                try self.bindPatternFromSlot(key.target, slot, specials);
-                if (key.supplied) |s| try self.noteSpecial(try self.bindFromSlot(s, supplied_slot), specials);
-            }
-        } else if (p.rest == null) {
-            try self.emit(.check_end, list);
-        }
-        for (p.aux) |a| {
-            try self.compile(a.init, .single);
-            try self.noteSpecial(try self.bindTop(a.target), specials);
-        }
+        self.endBlock();
+        if (self.pass == .emit and self.isNext(target)) return;
+        try self.emitJump(.jump, target);
     }
 
-    fn keywordVector(self: *Emitter, keys: anytype) Error!u32 {
-        var held = self.ev.heap.protect();
-        defer held.close();
-        for (keys) |key| try held.push(key.keyword);
-        const vector = try self.ev.heap.allocVector(held.items());
-        try self.ev.pin(vector);
-        try self.constants.append(self.arena, vector);
-        return @intCast(self.constants.items.len - 1);
-    }
+    // --- the code object ---
 
-    // --- the function's own lambda list ---
-
-    fn prologue(self: *Emitter, l: *Lambda) Error!u32 {
-        var specials: u32 = 0;
-        for (l.required, 0..) |target, i| {
-            _ = try self.allocSlot(.{ .raw = 0 });
-            if (try self.bindFromSlot(target, @intCast(i))) specials += 1;
-        }
-        const required: u32 = @intCast(l.required.len);
-        for (l.optional) |_| _ = try self.allocSlot(.{ .raw = 0 });
-        for (l.optional, 0..) |opt, j| {
-            const position: u32 = required + @as(u32, @intCast(j));
-            const supplied = try self.newLabel();
-            const done = try self.newLabel();
-            const supplied_slot = if (opt.supplied) |s| try self.slotFor(s) else 0;
-            try self.emit(.optional_arg, position);
-            try self.labelWord(supplied);
-            try self.compile(opt.init, .single);
-            try self.emit(.store_local, position);
-            self.shrink(1);
-            if (opt.supplied != null) {
-                try self.emit(.load_nil, 0);
-                try self.emit(.store_local, supplied_slot);
-                try self.emitJump(.jump, done);
-                self.place(supplied);
-                try self.emit(.load_t, 0);
-                try self.emit(.store_local, supplied_slot);
-            } else {
-                self.place(supplied);
-            }
-            self.place(done);
-            if (try self.bindFromSlot(opt.target, position)) specials += 1;
-            if (opt.supplied) |s| {
-                if (try self.bindFromSlot(s, supplied_slot)) specials += 1;
-            }
-        }
-        if (l.rest) |rest| {
-            const slot = try self.slotFor(rest);
-            try self.emit(.rest_arg, slot);
-            if (try self.bindFromSlot(rest, slot)) specials += 1;
-        }
-        if (l.has_key) {
-            try self.emit(.check_keys, try self.keywordVector(l.keys));
-            try self.word(@intFromBool(l.allow_other_keys));
-            for (l.keys) |key| {
-                const found = try self.newLabel();
-                const done = try self.newLabel();
-                const slot = try self.slotFor(key.target);
-                const supplied_slot = if (key.supplied) |s| try self.slotFor(s) else 0;
-                try self.emit(.key_arg, try self.constant(key.keyword));
-                try self.word(slot);
-                try self.labelWord(found);
-                try self.compile(key.init, .single);
-                try self.emit(.store_local, slot);
-                self.shrink(1);
-                if (key.supplied != null) {
-                    try self.emit(.load_nil, 0);
-                    try self.emit(.store_local, supplied_slot);
-                }
-                try self.emitJump(.jump, done);
-                self.place(found);
-                if (key.supplied != null) {
-                    try self.emit(.load_t, 0);
-                    try self.emit(.store_local, supplied_slot);
-                }
-                self.place(done);
-                if (try self.bindFromSlot(key.target, slot)) specials += 1;
-                if (key.supplied) |s| {
-                    if (try self.bindFromSlot(s, supplied_slot)) specials += 1;
-                }
-            }
-        }
-        for (l.aux) |a| {
-            try self.compile(a.init, .single);
-            if (try self.bindTop(a.target)) specials += 1;
-        }
-        return specials;
-    }
-
-    fn finish(self: *Emitter, l: *Lambda) Error!*bytecode.Code {
+    fn finish(self: *Lowering) Error!*bytecode.Code {
         for (self.fixups.items) |fix| {
-            const target = self.labels.items[fix.label].?;
+            const target = self.labels[fix.block];
             if (fix.whole_word) {
                 self.words.items[fix.index] = target;
             } else {
@@ -1110,16 +778,18 @@ pub const Emitter = struct {
                 self.words.items[fix.index] = bytecode.encode(op, target);
             }
         }
+        const l = self.f.lambda;
         const allocator = self.ev.heap.allocator;
         const tables = try allocator.alloc([]const u32, self.tables.items.len);
-        for (self.tables.items, 0..) |labels, i| {
-            const offsets = try allocator.alloc(u32, labels.len);
-            for (labels, 0..) |label, j| offsets[j] = self.labels.items[label].?;
+        for (self.tables.items, 0..) |blocks, i| {
+            const offsets = try allocator.alloc(u32, blocks.len);
+            for (blocks, 0..) |b, j| offsets[j] = self.labels[b];
             tables[i] = offsets;
         }
         const positional: u32 = @intCast(l.required.len + l.optional.len);
         const caches = try allocator.alloc(bytecode.CallCache, self.call_sites);
         @memset(caches, .{});
+        const slot_names = self.f.slot_names.items;
         const code = try allocator.create(bytecode.Code);
         code.* = .{
             .words = try allocator.dupe(u32, self.words.items),
@@ -1129,10 +799,10 @@ pub const Emitter = struct {
             .required = @intCast(l.required.len),
             .optional = @intCast(l.optional.len),
             .takes_extra = l.rest != null or l.has_key,
-            .locals = @as(u32, @intCast(self.slot_names.items.len)) - positional,
+            .locals = @as(u32, @intCast(slot_names.len)) - positional,
             .max_stack = self.max_depth + 2,
-            .slot_names = try allocator.dupe(Value, self.slot_names.items),
-            .function_slots = try allocator.dupe(u32, self.function_slots.items),
+            .slot_names = try allocator.dupe(Value, slot_names),
+            .function_slots = try allocator.dupe(u32, self.f.function_slots.items),
             .caches = caches,
             .check_args = l.policy.safety >= 1,
             .positions = try allocator.dupe(bytecode.Position, self.positions.items),
@@ -1145,16 +815,3 @@ pub const Emitter = struct {
         return code;
     }
 };
-
-/// Bytecode for `l`, and for every function inside it.
-pub fn compileFunction(ev: *Evaluator, arena: std.mem.Allocator, l: *Lambda) Error!*bytecode.Code {
-    var e: Emitter = .{ .ev = ev, .arena = arena, .lambda = l };
-    const specials = try e.prologue(l);
-    if (specials > 0) {
-        try e.compile(l.body, .multiple);
-        try e.emit(.return_mv, 0);
-    } else {
-        try e.compile(l.body, .tail);
-    }
-    return e.finish(l);
-}

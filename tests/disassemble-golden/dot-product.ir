@@ -1,0 +1,43 @@
+B0:
+  %0 = param 0 : val unknown  ; A
+  %1 = param 1 : val unknown  ; B
+  %2 = const_sf 0.0 : sf single_float
+  %4 = copy %2 : sf single_float  ; SUM
+  %5 = call_global LENGTH, %0, single : val unknown
+  %6 = const 0 : val fixnum[0,0]
+  %8 = copy %6 : val fixnum[0,0]  ; I
+  %9 = copy %5 : val unknown
+  jump B1
+
+B1:
+  %10 = phi [B0: %4] [B4: %26] : sf single_float  ; SUM
+  %11 = phi [B0: %8] [B4: %29] : val fixnum  ; I
+  %12 = greater_equal %11, %9 : bool
+  branch %12, B2, B3
+
+B2:
+  jump B5
+
+B3:
+  jump B4
+
+B4:
+  %14 = call_global SVREF, %0, %11, single : val unknown
+  %15 = check_type SINGLE-FLOAT, %14 : val single_float
+  %16 = unbox_sf %15 : sf single_float
+  %17 = call_global SVREF, %1, %11, single : val unknown
+  %18 = check_type SINGLE-FLOAT, %17 : val single_float
+  %19 = unbox_sf %18 : sf single_float
+  %20 = sf_mul %16, %19 : sf single_float
+  %23 = sf_add %10, %20 : sf single_float
+  %26 = copy %23 : sf single_float  ; SUM
+  %27 = fix_inc %11 : val unknown
+  %28 = check_type FIXNUM, %27 : val fixnum
+  %29 = copy %28 : val fixnum  ; I
+  jump B1
+
+B5:
+  %30 = phi [B2: %10] : sf single_float  ; SUM
+  %31 = phi [B2: %11] : val fixnum  ; I
+  %35 = box_sf %30 : val single_float
+  return %35

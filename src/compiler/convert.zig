@@ -336,6 +336,8 @@ pub const Converter = struct {
     /// What `optimize` declarations in scope say, over what is proclaimed.
     policy: eval_mod.Policy = .{},
     inline_decls: std.ArrayListUnmanaged(InlineDecl) = .empty,
+    /// The type the typing pass found for each form.
+    types: std.AutoHashMapUnmanaged(*Node, Type) = .empty,
     /// How deep the expansion of each inline function in progress goes,
     /// which is what ends a recursive one.
     inline_depth: std.AutoHashMapUnmanaged(u64, u32) = .empty,

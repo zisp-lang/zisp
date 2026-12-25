@@ -69,6 +69,12 @@
                                 (declare (special compile-corpus-local))
                                 (symbol-value 'compile-corpus-local)))))
      3)
+(eql (funcall (compile nil '(lambda () (let ((a 1.5)) (let ((b a)) (+ b b)))))) 3.0)
+(eql (funcall (compile nil '(lambda (x)
+                              (declare (single-float x))
+                              (let ((a (* x 2.0))) (let ((b a)) (+ b 1.0)))))
+          1.5)
+     4.0)
 
 ;; lambda and closures
 (eql (funcall (funcall (compile nil '(lambda (x) (lambda (y) (+ x y)))) 10) 5) 15)

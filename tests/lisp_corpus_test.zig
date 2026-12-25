@@ -90,7 +90,7 @@ fn modeLabel(compile: bool) []const u8 {
 
 test "compile corpus" {
     const checked = try runCorpus("compile", @embedFile("lisp/compile-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 108), checked);
+    try testing.expectEqual(@as(u32, 110), checked);
 }
 
 test "eval and compile corpus" {

@@ -8,32 +8,31 @@ Source: sample.lisp
     4  LOAD_LOCAL 1  ; LIMIT
     5  LOAD_FIXNUM 0
     6  GREATER
-    7  JUMP_IF_NIL 15
+    7  JUMP_IF_NIL 14
     8  LOAD_FUNCTION 0  ; constant 0
     9  LOAD_LOCAL 0  ; ITEMS
    10  CALL_GLOBAL 1 2 single 0  ; constant 1, line 6
    13  STORE_LOCAL 2  ; KEPT
-   14  JUMP 15
-   15  LOAD_FUNCTION 2  ; constant 2
-   16  LOAD_LOCAL 2  ; KEPT
-   17  CALL_GLOBAL 3 2 single 1  ; constant 3, line 7
+   14  LOAD_FUNCTION 2  ; constant 2
+   15  LOAD_LOCAL 2  ; KEPT
+   16  CALL_GLOBAL 3 2 single 1  ; constant 3, line 7
+   19  DUP
    20  STORE_LOCAL 3  ; TOTAL
-   21  LOAD_LOCAL 3  ; TOTAL
-   22  LOAD_LOCAL 1  ; LIMIT
-   23  GREATER
-   24  JUMP_IF_NIL 32
-   25  LOAD_NIL
-   26  LOAD_CONST 4  ; constant 4
-   27  LOAD_LOCAL 3  ; TOTAL
-   28  CALL_GLOBAL 5 3 multiple 2  ; constant 5, line 9
-   31  RETURN_MV
-   32  LOAD_CONST 6  ; constant 6
-   33  LOAD_LOCAL 3  ; TOTAL
-   34  LOAD_CONST 7  ; constant 7
-   35  LOAD_LOCAL 2  ; KEPT
-   36  CALL_GLOBAL 8 1 single 3  ; constant 8, line 10
-   39  CALL_GLOBAL 9 4 multiple 4  ; constant 9, line 10
-   42  RETURN_MV
+   21  LOAD_LOCAL 1  ; LIMIT
+   22  GREATER
+   23  JUMP_IF_NIL 31
+   24  LOAD_NIL
+   25  LOAD_CONST 4  ; constant 4
+   26  LOAD_LOCAL 3  ; TOTAL
+   27  CALL_GLOBAL 5 3 multiple 2  ; constant 5, line 9
+   30  RETURN_MV
+   31  LOAD_CONST 6  ; constant 6
+   32  LOAD_LOCAL 3  ; TOTAL
+   33  LOAD_CONST 7  ; constant 7
+   34  LOAD_LOCAL 2  ; KEPT
+   35  CALL_GLOBAL 8 1 single 3  ; constant 8, line 10
+   38  CALL_GLOBAL 9 4 multiple 4  ; constant 9, line 10
+   41  RETURN_MV
 Constants:
     0  NUMBERP
     1  REMOVE-IF-NOT

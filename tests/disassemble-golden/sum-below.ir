@@ -1,0 +1,27 @@
+B0:
+  %0 = param 0 : val fixnum[0,1000000]  ; LIMIT
+  save_state 1
+  %1 = const 0 : val fixnum[0,0]
+  %2 = const 0 : val fixnum[0,0]
+  %3 = copy %2 : val fixnum[0,0]  ; I
+  %4 = copy %1 : val fixnum[0,0]  ; SUM
+  jump B1
+
+B1:
+  %5 = phi [B0: %3] [B4: %11] : val fixnum  ; I
+  %6 = phi [B0: %4] [B4: %9] : val fixnum  ; SUM
+  %7 = fix_greater_equal %5, %0 : bool
+  branch %7, B2, B3
+
+B2:
+  return %6
+
+B3:
+  jump B4
+
+B4:
+  %8 = fix_add %6, %5 : val unknown
+  %9 = copy %8 : val fixnum  ; SUM
+  %10 = fix_inc %5 : val unknown
+  %11 = copy %10 : val fixnum  ; I
+  jump B1

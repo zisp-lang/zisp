@@ -109,6 +109,12 @@ const Inferrer = struct {
     }
 
     fn visit(self: *Inferrer, n: *Node) Error!Type {
+        const t = try self.visitForm(n);
+        try self.converter.types.put(self.converter.arena, n, t);
+        return t;
+    }
+
+    fn visitForm(self: *Inferrer, n: *Node) Error!Type {
         switch (n.*) {
             .constant => |v| {
                 if (v.isFixnum()) return .{ .fixnum = .{ .lo = v.toFixnum(), .hi = v.toFixnum() } };
