@@ -4,7 +4,8 @@
 ;; one while monomorphic, up to four while polymorphic, and past that it
 ;; is megamorphic and looks its callee up in a table the whole machine
 ;; shares. `%call-site-counters` reports each site of a function, in the
-;; order the sites come in its code.
+;; order the sites come in its code. Native code has no call-site caches,
+;; so these functions are compiled to bytecode.
 
 (progn
   (defun inline-cache-one (x) x)
@@ -18,10 +19,11 @@
   (defun inline-cache-spread (f x) (funcall f x))
   (defun inline-cache-site (function key)
     (getf (car (cl::%call-site-counters function)) key))
-  (dolist (name '(inline-cache-one inline-cache-hot inline-cache-a inline-cache-b
-                  inline-cache-c inline-cache-d inline-cache-e
-                  inline-cache-apply inline-cache-spread))
-    (compile name))
+  (let ((ext:*native-code* nil))
+    (dolist (name '(inline-cache-one inline-cache-hot inline-cache-a inline-cache-b
+                    inline-cache-c inline-cache-d inline-cache-e
+                    inline-cache-apply inline-cache-spread))
+      (compile name)))
   t)
 
 ;; A hot loop with one callee takes the monomorphic path on every call
@@ -76,8 +78,9 @@
 (progn
   (defun inline-cache-target () 1)
   (defun inline-cache-caller () (inline-cache-target))
-  (compile 'inline-cache-target)
-  (compile 'inline-cache-caller)
+  (let ((ext:*native-code* nil))
+    (compile 'inline-cache-target)
+    (compile 'inline-cache-caller))
   (and (eql (inline-cache-caller) 1)
        (eql (inline-cache-caller) 1)
        (eq (inline-cache-site #'inline-cache-caller :state) :monomorphic)

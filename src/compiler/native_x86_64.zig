@@ -129,6 +129,12 @@ pub const Assembler = struct {
     }
 
     pub fn epilogue(self: *Assembler) !void {
+        try self.restore();
+        try self.code.ret();
+    }
+
+    /// Put back the registers and the stack as the caller had them.
+    fn restore(self: *Assembler) !void {
         if (self.resident) {
             try self.code.pop(t);
             try self.code.pop(nil);
@@ -136,7 +142,6 @@ pub const Assembler = struct {
         try self.code.pop(frame);
         try self.code.pop(context);
         try self.code.pop(.rbp);
-        try self.code.ret();
     }
 
     /// A register holding nil: its own, or `scratch` loaded from the
@@ -258,7 +263,11 @@ pub const Assembler = struct {
     /// Call the function in the cell at `cell` directly when it is
     /// native code taking `argc` arguments, and jump to `slow`
     /// otherwise.
-    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32) !void {
+    /// Call the function in `cell` directly when it has native code that
+    /// takes `argc` arguments, which are in the slots from `slot`, or go
+    /// to `slow`. A tail call moves the arguments to the frame's first
+    /// slots and jumps, so the callee's frame replaces this one.
+    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: bool) !void {
         try self.movImm(.rax, cell);
         try self.code.load(.rax, .{ .base = .rax });
         try self.code.mov(.r11, .rax);
@@ -273,6 +282,17 @@ pub const Assembler = struct {
         try self.jcc(.ne, slow);
         try self.code.load(.r11, .{ .base = .rax, .disp = @as(i32, offsets.function_entry) - offsets.heap_tag });
         try self.code.mov(.rdi, context);
+        if (tail) {
+            if (slot != 0) {
+                for (0..argc) |i| {
+                    try self.loadSlot(native.t2, slot + @as(u32, @intCast(i)));
+                    try self.storeSlot(native.t2, @intCast(i));
+                }
+            }
+            try self.code.mov(.rsi, frame);
+            try self.restore();
+            return self.code.jmpReg(.r11);
+        }
         try self.code.lea(.rsi, slotMem(slot));
         try self.code.callReg(.r11);
     }

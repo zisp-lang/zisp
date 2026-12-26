@@ -37,6 +37,12 @@ pub fn build(b: *std.Build) void {
         "Collect every N allocations (0 = off)",
     ) orelse 0;
 
+    const native_code = b.option(
+        bool,
+        "native-code",
+        "Start with ext:*native-code* true, so compile makes machine code",
+    ) orelse false;
+
     // -Ddispatch picks how the bytecode VM goes from one instruction to
     // the next: one switch in a loop, a switch that jumps from each
     // instruction straight to the next one's code, or a handler per
@@ -50,6 +56,7 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "dispatch", dispatch);
     build_options.addOption(u32, "gc_torture", gc_torture);
+    build_options.addOption(bool, "native_code", native_code);
     build_options.addOption(bool, "ansi_tests", ansi_tests);
     build_options.addOption(bool, "profile", profile);
     build_options.addOption(bool, "freestanding", freestanding);
@@ -394,6 +401,7 @@ pub fn build(b: *std.Build) void {
     const freestanding_options = b.addOptions();
     freestanding_options.addOption([]const u8, "dispatch", dispatch);
     freestanding_options.addOption(u32, "gc_torture", 0);
+    freestanding_options.addOption(bool, "native_code", false);
     freestanding_options.addOption(bool, "ansi_tests", false);
     freestanding_options.addOption(bool, "profile", false);
     freestanding_options.addOption(bool, "freestanding", true);

@@ -165,10 +165,15 @@ pub const Assembler = struct {
     }
 
     pub fn epilogue(self: *Assembler) !void {
+        try self.restore();
+        try self.emit(a.ret());
+    }
+
+    /// Put back the registers and the stack as the caller had them.
+    fn restore(self: *Assembler) !void {
         if (self.resident) try self.emit(a.ldp(.offset, nil, t, Reg.sp, 32));
         try self.emit(a.ldp(.offset, context, frame, Reg.sp, 16));
         try self.emit(a.ldp(.post, .x29, .x30, Reg.sp, FRAME_BYTES));
-        try self.emit(a.ret());
     }
 
     /// A register holding nil: its own, or `scratch` loaded from the
@@ -282,7 +287,11 @@ pub const Assembler = struct {
     /// Call the function in the cell at `cell` directly when it is
     /// native code taking `argc` arguments, and branch to `slow`
     /// otherwise.
-    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32) !void {
+    /// Call the function in `cell` directly when it has native code that
+    /// takes `argc` arguments, which are in the slots from `slot`, or go
+    /// to `slow`. A tail call moves the arguments to the frame's first
+    /// slots and jumps, so the callee's frame replaces this one.
+    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: bool) !void {
         const untag = -@as(i9, offsets.heap_tag);
         try self.loadLiteral(.x16, cell);
         try self.emit(a.ldr(.x16, .x16, 0));
@@ -297,6 +306,17 @@ pub const Assembler = struct {
         try self.branchTo(slow, .{ .b_cond = .ne });
         try self.emit(a.ldur(.x16, .x16, untag + offsets.function_entry));
         try self.emit(a.mov(.x0, context));
+        if (tail) {
+            if (slot != 0) {
+                for (0..argc) |i| {
+                    try self.loadSlot(native.t1, slot + @as(u32, @intCast(i)));
+                    try self.storeSlot(native.t1, @intCast(i));
+                }
+            }
+            try self.emit(a.mov(.x1, frame));
+            try self.restore();
+            return self.emit(a.br(.x16));
+        }
         try self.addLarge(.x1, frame, @as(u64, slot) * 8);
         try self.emit(a.blr(.x16));
     }

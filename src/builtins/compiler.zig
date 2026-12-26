@@ -6,6 +6,7 @@ const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
 const function = @import("../eval/function.zig");
 const eval_mod = @import("../eval/eval.zig");
+const build_options = @import("build_options");
 const compiler = @import("../compiler/compiler.zig");
 const special_forms = @import("../eval/special_forms.zig");
 const bytecode = compiler.bytecode;
@@ -42,7 +43,7 @@ pub fn registerCompiler(ev: *Evaluator) !void {
     if (symbol_mod.symbol(derive).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(derive).value_cell = value.NIL;
     const native_code = try ev.interner.internExtension(compiler.NATIVE_CODE);
     symbol_mod.symbol(native_code).special = true;
-    if (symbol_mod.symbol(native_code).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(native_code).value_cell = value.NIL;
+    if (symbol_mod.symbol(native_code).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(native_code).value_cell = if (build_options.native_code) value.T else value.NIL;
     // Set to write fasls big-endian, which is what tests the loader's
     // byte swapping.
     const big = try ev.interner.intern("*%FASL-BIG-ENDIAN*");

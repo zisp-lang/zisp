@@ -955,9 +955,9 @@ fn Lowering(comptime A: type) type {
             const argc: u32 = @intCast(inst.operands.len);
             const slow = try self.asm_.newLabel();
             const done = try self.asm_.newLabel();
-            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow);
-            try self.asm_.bind(done);
             const tail = inst.mode == .tail;
+            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow, tail);
+            try self.asm_.bind(done);
             try self.stubs.append(self.plan.arena, .{ .call_slow = .{ .label = slow, .symbol = inst.k, .argc = argc, .multiple = tail, .done = done } });
             if (tail) {
                 try self.asm_.epilogue();

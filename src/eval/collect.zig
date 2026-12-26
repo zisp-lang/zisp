@@ -92,6 +92,9 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
     var marker = mark_mod.Marker.init(ev.allocator, ev.heap);
     marker.reach = if (scope == .minor) .young else .everything;
     defer marker.deinit();
+    // Only the sweep clears marks, and a later collection does not trace
+    // from an object already marked.
+    errdefer ev.heap.objects.clearMarks();
     if (scope == .minor) try pushCardRoots(&marker, ev);
     if (scope == .minor) try pushCapturedFrames(&marker, ev);
     try pushRoots(&marker, ev);

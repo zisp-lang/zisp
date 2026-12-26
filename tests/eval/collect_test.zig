@@ -320,3 +320,34 @@ test "a verbose collection that promotes from the nursery reports no more reclai
     const figure = try std.fmt.parseInt(usize, tail[0..std.mem.indexOfScalar(u8, tail, ' ').?], 10);
     try testing.expect(figure <= held);
 }
+
+test "a collection that runs out of memory while marking leaves nothing marked for the next one to skip" {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    _ = try fx.eval("(defparameter *kept* (let ((items nil)) (dotimes (i 2000 items) (push (list i (list i)) items))))");
+    _ = try fx.eval("(defparameter *expected* (let ((sum 0)) (dolist (item *kept* sum) (setq sum (+ sum (car item) (caadr item))))))");
+    fx.heap.collecting = true;
+    defer fx.heap.collecting = false;
+    try collect.collectScoped(&fx.ev, .major);
+
+    const working = fx.ev.allocator;
+    var failed: usize = 0;
+    var fail_index: usize = 0;
+    while (fail_index < 64) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(working, .{ .fail_index = fail_index });
+        fx.ev.allocator = failing.allocator();
+        const outcome = collect.collectScoped(&fx.ev, .major);
+        fx.ev.allocator = working;
+        if (outcome) |_| {} else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            failed += 1;
+        }
+        _ = try fx.eval("(make-list 4000)");
+        try collect.collectScoped(&fx.ev, .major);
+    }
+
+    try testing.expect(failed > 0);
+    const sum = try fx.eval("(let ((sum 0)) (dolist (item *kept* sum) (setq sum (+ sum (car item) (caadr item)))))");
+    const expected = try fx.eval("*expected*");
+    try testing.expectEqual(expected.toFixnum(), sum.toFixnum());
+}

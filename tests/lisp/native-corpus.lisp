@@ -9,6 +9,8 @@
     (cl::%native-function-p (fdefinition name)))
   (defun native-corpus-car (x) (car x))
   (defun native-corpus-two (x) (values x 2))
+  (defun native-corpus-collect () (gc) (make-list 1000) nil)
+  (defun native-corpus-pair (a b) (cons a b))
   (compile 'native-corpus-car)
   (compile 'native-corpus-two)
   t)
@@ -154,6 +156,25 @@
 (progn (gc) (and (equal (native-constant t) '(1 2 3)) (equal (native-constant nil) "text")))
 (native-corpus-define 'native-small-constants '(lambda () (native-corpus-list5 -1 #\a :key 1.5 12345678901)))
 (equal (native-small-constants) '(-1 #\a :key 1.5 12345678901))
+
+;; a collection inside a call keeps what the native frame holds
+(native-corpus-define 'native-held-across-call
+                      '(lambda (x) (let ((y (native-corpus-car x))) (native-corpus-collect) y)))
+(equal (native-held-across-call (list (list 1 2 3))) '(1 2 3))
+(native-corpus-define 'native-held-across-slow-path
+                      '(lambda (x big) (let ((y (native-corpus-car x))) (native-corpus-pair (+ big big) y))))
+(equal (native-held-across-slow-path (list (list 1 2 3)) most-positive-fixnum)
+       (cons (* 2 most-positive-fixnum) '(1 2 3)))
+
+;; a tail call to native code replaces the caller's frame
+(native-corpus-define 'native-count '(lambda (n acc) (if (= n 0) acc (native-count (1- n) (1+ acc)))))
+(eql (native-count 1000000 0) 1000000)
+(native-corpus-define 'native-even '(lambda (n) (if (= n 0) t (native-odd (1- n)))))
+(native-corpus-define 'native-odd '(lambda (n) (if (= n 0) nil (native-even (1- n)))))
+(eq (native-even 1000001) nil)
+(native-corpus-define 'native-tail-target '(lambda () 42))
+(native-corpus-define 'native-tail-zero '(lambda () (native-tail-target)))
+(eql (native-tail-zero) 42)
 
 ;; running out of stack
 (native-corpus-define 'native-deep '(lambda (n) (if (= n 0) 0 (+ 1 (native-deep (- n 1))))))
