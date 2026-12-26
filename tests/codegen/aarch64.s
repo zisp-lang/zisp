@@ -43,6 +43,12 @@ ldr x23, [x20]
 ldr x0, [sp, #32760]
 str x9, [x20, #16]
 str x21, [sp]
+ldur x0, [x16, #-3]
+ldur x9, [x17, #253]
+ldurb w0, [x16, #-3]
+ldurb w2, [x3, #255]
+ldr x16, .+16
+ldr x1, .-1048576
 stp x29, x30, [sp, #-64]!
 stp x19, x20, [sp, #16]
 stp x21, x22, [x20, #40]
@@ -63,6 +69,8 @@ cbnz x22, .+64
 ret
 blr x16
 br x17
+brk #0
+brk #1000
 fadd s0, s1, s2
 fsub s3, s4, s5
 fmul s6, s7, s31

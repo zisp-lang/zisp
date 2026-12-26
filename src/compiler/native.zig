@@ -1,0 +1,1074 @@
+//! Machine code for a function, made from its IR when the backend
+//! handles every form in it. The VM calls it with the function's frame
+//! set up as for bytecode; it calls other native functions directly and
+//! everything else through the runtime entries in the context record.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const value = @import("../runtime/value.zig");
+const heap = @import("../runtime/heap.zig");
+const symbol_mod = @import("../runtime/symbol.zig");
+const function = @import("../eval/function.zig");
+const ir = @import("ir.zig");
+const bytecode = @import("bytecode.zig");
+const executable_memory = @import("executable_memory.zig");
+const native_aarch64 = @import("native_aarch64.zig");
+const native_x86_64 = @import("native_x86_64.zig");
+
+const Value = value.Value;
+const Allocator = std.mem.Allocator;
+const NONE = ir.NONE;
+const ValueId = ir.ValueId;
+const BlockId = ir.BlockId;
+
+/// What native code reads and writes of the machine it runs in.
+pub const Context = extern struct {
+    /// The highest VM stack address a frame may reach.
+    limit: usize,
+    /// The lowest machine stack address native code may reach.
+    floor: usize,
+    /// The error a status of `failed` stands for, as `@intFromError`.
+    err: u64,
+    nil: Value,
+    t: Value,
+    fallback: usize,
+    call: usize,
+    primary: usize,
+    vm: *anyopaque,
+    ev: *anyopaque,
+};
+
+/// A native function's value, and what `status` says it is.
+pub const Result = extern struct { value: u64, status: u64 };
+
+pub const Status = struct {
+    /// `value` is the one value returned.
+    pub const one: u64 = 0;
+    /// The values are in the evaluator's values register.
+    pub const multiple: u64 = 1;
+    /// An error or a non-local exit is in flight, held in `Context.err`.
+    pub const failed: u64 = 2;
+};
+
+/// `fn (context, frame slot 0) Result`.
+pub const Entry = *const fn (*Context, [*]Value) callconv(.c) Result;
+
+/// `fn (context, fallback, arguments, count) Result`.
+pub const FallbackFn = *const fn (*Context, u64, [*]Value, u64) callconv(.c) Result;
+/// `fn (context, symbol, arguments, count, multiple) Result`.
+pub const CallFn = *const fn (*Context, u64, [*]Value, u64, u64) callconv(.c) Result;
+/// `fn (context) Result`: the primary value of the values register.
+pub const PrimaryFn = *const fn (*Context) callconv(.c) Result;
+
+/// The standard functions a primitive's slow path calls, numbered as the
+/// VM numbers them.
+pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul };
+
+pub const stack_exhausted: u64 = @intFromError(error.StackExhausted);
+
+/// The address of machine code for `f`, whose bytecode is `code`, or 0
+/// when the target has no backend or `f` holds a form the backend does
+/// not handle.
+pub fn compile(arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !usize {
+    if (!executable_memory.supported) return 0;
+    const bytes = try machineCode(builtin.cpu.arch, arena, f, code) orelse return 0;
+    const region = executable_memory.load(bytes) catch return 0;
+    return @intFromPtr(region.bytes.ptr);
+}
+
+/// Machine code for `f` on `arch`, which need not be the host's, or
+/// null when there is no backend for `arch` or `f` holds a form the
+/// backend does not handle.
+pub fn machineCode(arch: std.Target.Cpu.Arch, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?[]const u8 {
+    return switch (arch) {
+        .aarch64 => try lower(native_aarch64.Assembler, arena, f, code),
+        .x86_64 => try lower(native_x86_64.Assembler, arena, f, code),
+        else => null,
+    };
+}
+
+fn lower(comptime A: type, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?[]const u8 {
+    var plan = try Plan.make(arena, f, code, A.pool.len) orelse return null;
+    return try Lowering(A).run(&plan);
+}
+
+/// Where a value is kept: in a register of the allocation pool, in a
+/// frame slot, or nowhere, for a value nothing reads.
+pub const Loc = union(enum) {
+    none,
+    reg: u8,
+    slot: u32,
+
+    fn eql(a: Loc, b: Loc) bool {
+        return switch (a) {
+            .none => b == .none,
+            .reg => |r| b == .reg and b.reg == r,
+            .slot => |s| b == .slot and b.slot == s,
+        };
+    }
+};
+
+/// Registers the lowering names besides the pool: three scratch
+/// registers no value is kept in, and the register a call returns its
+/// value in.
+pub const t0: u8 = 200;
+pub const t1: u8 = 201;
+pub const t2: u8 = 202;
+pub const result_reg: u8 = 203;
+
+pub const Cond = enum {
+    eq,
+    ne,
+    lt,
+    ge,
+    gt,
+    le,
+
+    pub fn invert(self: Cond) Cond {
+        return switch (self) {
+            .eq => .ne,
+            .ne => .eq,
+            .lt => .ge,
+            .ge => .lt,
+            .gt => .le,
+            .le => .gt,
+        };
+    }
+};
+
+pub const Arith = enum { add, sub, mul };
+
+/// The most frame slots a function's code may use, which keeps every
+/// slot offset within one instruction's reach on both targets.
+const MAX_SLOTS = 500;
+
+/// How a block's `branch` tests its condition: a compare fused into it,
+/// or a test of a value against nil.
+const BranchPlan = struct {
+    compare: ?*ir.Inst = null,
+    value: ValueId = NONE,
+    invert: bool = false,
+};
+
+/// The analysis a lowering is made from: which blocks run in which
+/// order, where each value is kept, and which instructions are emitted
+/// as part of their block's branch.
+const Plan = struct {
+    arena: Allocator,
+    f: *ir.Function,
+    code: *const bytecode.Code,
+    order: []BlockId,
+    /// Each block's place in `order`, or NONE.
+    place: []u32,
+    pos: []u32,
+    block_start: []u32,
+    block_end: []u32,
+    start: []u32,
+    end: []u32,
+    loc: []Loc,
+    home: []u32,
+    fused: []bool,
+    branch: []BranchPlan,
+    /// The blocks that start by checking the stacks and filling the
+    /// frame's slots with nil, when the entry block leaves that to them.
+    setup_at: []bool,
+    setup_deferred: bool = false,
+    calls: std.ArrayListUnmanaged(u32) = .empty,
+    positional: u32,
+    frame_slots: u32 = 0,
+    out_slots: u32 = 2,
+    pool_size: u8,
+
+    fn make(arena: Allocator, f: *ir.Function, code: *const bytecode.Code, pool_size: u8) !?Plan {
+        const reachable = try f.reachable(arena);
+        var order: std.ArrayListUnmanaged(BlockId) = .empty;
+        const place = try arena.alloc(u32, f.blocks.items.len);
+        @memset(place, NONE);
+        for (f.layout.items) |b| {
+            if (!reachable[b]) continue;
+            place[b] = @intCast(order.items.len);
+            try order.append(arena, b);
+        }
+        var plan: Plan = .{
+            .arena = arena,
+            .f = f,
+            .code = code,
+            .order = order.items,
+            .place = place,
+            .pos = try filled(arena, f.insts.items.len, NONE),
+            .block_start = try filled(arena, f.blocks.items.len, NONE),
+            .block_end = try filled(arena, f.blocks.items.len, NONE),
+            .start = try filled(arena, f.values.items.len, NONE),
+            .end = try filled(arena, f.values.items.len, 0),
+            .loc = try arena.alloc(Loc, f.values.items.len),
+            .home = try filled(arena, f.values.items.len, NONE),
+            .fused = try arena.alloc(bool, f.insts.items.len),
+            .branch = try arena.alloc(BranchPlan, f.blocks.items.len),
+            .setup_at = try arena.alloc(bool, f.blocks.items.len),
+            .positional = code.positional(),
+            .pool_size = pool_size,
+        };
+        @memset(plan.loc, .none);
+        @memset(plan.fused, false);
+        @memset(plan.branch, .{});
+        @memset(plan.setup_at, false);
+        if (!plan.handled()) return null;
+        try plan.fuseBranches();
+        try plan.number();
+        try plan.computeIntervals();
+        try plan.allocate();
+        try plan.placeSetup();
+        if (plan.frame_slots + plan.out_slots > MAX_SLOTS) return null;
+        return plan;
+    }
+
+    fn filled(arena: Allocator, n: usize, with: u32) ![]u32 {
+        const out = try arena.alloc(u32, n);
+        @memset(out, with);
+        return out;
+    }
+
+    fn resolved(self: *const Plan, operand: ir.Operand) ValueId {
+        return self.f.resolve(operand.value);
+    }
+
+    /// Whether the backend handles every instruction that can run.
+    fn handled(self: *Plan) bool {
+        const f = self.f;
+        for (self.order) |b| {
+            for (f.blocks.items[b].phis.items) |phi| {
+                if (!wordRepr(f.values.items[phi.result].repr)) return false;
+            }
+            for (f.blocks.items[b].insts.items) |id| {
+                const inst = &f.insts.items[id];
+                if (inst.erased) continue;
+                if (inst.result != NONE and !wordRepr(f.values.items[inst.result].repr)) return false;
+                switch (inst.op) {
+                    .param => if (inst.a >= self.positional) return false,
+                    .@"const" => if (constantAddress(self.code, inst.k) == null and !immediate(inst.k)) return false,
+                    .copy, .box_bool, .save_state, .jump, .branch, .@"return" => {},
+                    .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal, .eq, .not => {},
+                    .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => {},
+                    .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal => {},
+                    .call_global => switch (inst.mode) {
+                        .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len))),
+                        .multiple => return false,
+                    },
+                    else => return false,
+                }
+            }
+        }
+        return true;
+    }
+
+    fn wordRepr(repr: ir.Repr) bool {
+        return repr == .val or repr == .bool;
+    }
+
+    /// The instruction before `id` in its block that is not erased.
+    fn previous(self: *const Plan, b: BlockId, id: ir.InstId) ?*ir.Inst {
+        const insts = self.f.blocks.items[b].insts.items;
+        var i = std.mem.indexOfScalar(ir.InstId, insts, id).?;
+        while (i > 0) {
+            i -= 1;
+            const inst = &self.f.insts.items[insts[i]];
+            if (!inst.erased) return inst;
+        }
+        return null;
+    }
+
+    /// Have each `branch` on a compare or a `not` just before it, whose
+    /// only use it is, test the compare itself.
+    fn fuseBranches(self: *Plan) !void {
+        const f = self.f;
+        const uses = try ir.countUses(f, self.arena);
+        for (self.order) |b| {
+            const insts = f.blocks.items[b].insts.items;
+            const term_id = insts[insts.len - 1];
+            const term = &f.insts.items[term_id];
+            if (term.op != .branch) continue;
+            var plan: BranchPlan = .{ .value = self.resolved(term.operands[0]) };
+            var at = term_id;
+            while (true) {
+                const prev = self.previous(b, at) orelse break;
+                if (prev.result != plan.value or uses[plan.value] != 1) break;
+                if (prev.op == .not) {
+                    self.fused[self.f.values.items[prev.result].inst] = true;
+                    plan.invert = !plan.invert;
+                    plan.value = self.resolved(prev.operands[0]);
+                    at = self.f.values.items[prev.result].inst;
+                    continue;
+                }
+                if (compareCond(prev.op) != null) {
+                    self.fused[self.f.values.items[prev.result].inst] = true;
+                    plan.compare = prev;
+                }
+                break;
+            }
+            self.branch[b] = plan;
+        }
+    }
+
+    fn number(self: *Plan) !void {
+        var p: u32 = 0;
+        for (self.order) |b| {
+            self.block_start[b] = p;
+            p += 1;
+            for (self.f.blocks.items[b].insts.items) |id| {
+                if (self.f.insts.items[id].erased) continue;
+                self.pos[id] = p;
+                p += 1;
+            }
+            self.block_end[b] = p - 1;
+        }
+    }
+
+    fn incomingFrom(self: *const Plan, pred: BlockId, phi: ir.Phi) ?ValueId {
+        for (phi.incoming.items) |in| {
+            if (in.pred == pred) return self.f.resolve(in.value);
+        }
+        return null;
+    }
+
+    /// Live ranges, each from a value's definition to its last use,
+    /// widened over every block it is live into or out of.
+    fn computeIntervals(self: *Plan) !void {
+        const f = self.f;
+        const n = f.values.items.len;
+        const blocks = f.blocks.items.len;
+        const live_in = try self.arena.alloc(std.DynamicBitSetUnmanaged, blocks);
+        const live_out = try self.arena.alloc(std.DynamicBitSetUnmanaged, blocks);
+        const used = try self.arena.alloc(std.DynamicBitSetUnmanaged, blocks);
+        const defined = try self.arena.alloc(std.DynamicBitSetUnmanaged, blocks);
+        for (0..blocks) |b| {
+            live_in[b] = try .initEmpty(self.arena, n);
+            live_out[b] = try .initEmpty(self.arena, n);
+            used[b] = try .initEmpty(self.arena, n);
+            defined[b] = try .initEmpty(self.arena, n);
+        }
+        for (self.order) |b| {
+            const block = &f.blocks.items[b];
+            for (block.phis.items) |phi| {
+                defined[b].set(phi.result);
+                self.define(phi.result, self.block_start[b]);
+            }
+            for (block.insts.items) |id| {
+                const inst = &f.insts.items[id];
+                if (inst.erased) continue;
+                for (inst.operands) |operand| {
+                    const v = self.resolved(operand);
+                    if (!defined[b].isSet(v)) used[b].set(v);
+                    self.end[v] = @max(self.end[v], self.pos[id]);
+                }
+                if (inst.result != NONE) {
+                    defined[b].set(inst.result);
+                    self.define(inst.result, self.pos[id]);
+                }
+            }
+        }
+        var successors: std.ArrayListUnmanaged(BlockId) = .empty;
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var i = self.order.len;
+            while (i > 0) {
+                i -= 1;
+                const b = self.order[i];
+                var out = try live_out[b].clone(self.arena);
+                successors.clearRetainingCapacity();
+                try f.successors(b, &successors, self.arena);
+                for (successors.items) |s| {
+                    var through = try live_in[s].clone(self.arena);
+                    for (f.blocks.items[s].phis.items) |phi| through.unset(phi.result);
+                    out.setUnion(through);
+                    for (f.blocks.items[s].phis.items) |phi| {
+                        if (self.incomingFrom(b, phi)) |v| out.set(v);
+                    }
+                }
+                var in = try out.clone(self.arena);
+                var it = defined[b].iterator(.{});
+                while (it.next()) |v| in.unset(v);
+                in.setUnion(used[b]);
+                if (!out.eql(live_out[b]) or !in.eql(live_in[b])) changed = true;
+                live_out[b] = out;
+                live_in[b] = in;
+            }
+        }
+        for (self.order) |b| {
+            var it = live_in[b].iterator(.{});
+            while (it.next()) |v| self.start[v] = @min(self.start[v], self.block_start[b]);
+            var out = live_out[b].iterator(.{});
+            while (out.next()) |v| self.end[v] = @max(self.end[v], self.block_end[b]);
+        }
+        for (f.insts.items, 0..) |*inst, id| {
+            if (self.pos[id] != NONE and inst.op == .call_global and !inst.erased) try self.calls.append(self.arena, self.pos[id]);
+        }
+    }
+
+    fn define(self: *Plan, v: ValueId, at: u32) void {
+        self.start[v] = @min(self.start[v], at);
+        self.end[v] = @max(self.end[v], at);
+    }
+
+    fn crossesCall(self: *const Plan, v: ValueId) bool {
+        for (self.calls.items) |c| {
+            if (self.start[v] < c and c < self.end[v]) return true;
+        }
+        return false;
+    }
+
+    fn newHome(self: *Plan) u32 {
+        const slot = self.positional + self.frame_slots;
+        self.frame_slots += 1;
+        return slot;
+    }
+
+    /// Give each value a register from the pool, by linear scan, or a
+    /// frame slot when it is live across a call or the pool has run
+    /// out; then a frame slot to save it in for each register value live
+    /// across a slow path.
+    fn allocate(self: *Plan) !void {
+        const f = self.f;
+        var candidates: std.ArrayListUnmanaged(ValueId) = .empty;
+        for (self.order) |b| {
+            for (f.blocks.items[b].phis.items) |phi| try candidates.append(self.arena, phi.result);
+            for (f.blocks.items[b].insts.items) |id| {
+                const inst = &f.insts.items[id];
+                if (inst.erased or inst.result == NONE or self.fused[id]) continue;
+                if (inst.op == .param) {
+                    self.loc[inst.result] = .{ .slot = inst.a };
+                    continue;
+                }
+                try candidates.append(self.arena, inst.result);
+            }
+        }
+        const Order = struct {
+            fn less(plan: *const Plan, a: ValueId, b: ValueId) bool {
+                if (plan.start[a] != plan.start[b]) return plan.start[a] < plan.start[b];
+                return a < b;
+            }
+        };
+        std.mem.sort(ValueId, candidates.items, @as(*const Plan, self), Order.less);
+        var active: std.ArrayListUnmanaged(ValueId) = .empty;
+        var free = try self.arena.alloc(bool, self.pool_size);
+        @memset(free, true);
+        for (candidates.items) |v| {
+            if (self.end[v] == self.start[v]) continue;
+            var i: usize = 0;
+            while (i < active.items.len) {
+                const old = active.items[i];
+                if (self.end[old] <= self.start[v]) {
+                    free[self.loc[old].reg] = true;
+                    _ = active.swapRemove(i);
+                } else i += 1;
+            }
+            if (self.crossesCall(v)) {
+                self.loc[v] = .{ .slot = self.newHome() };
+                continue;
+            }
+            if (std.mem.indexOfScalar(bool, free, true)) |r| {
+                free[r] = false;
+                self.loc[v] = .{ .reg = @intCast(r) };
+                try active.append(self.arena, v);
+                continue;
+            }
+            var furthest: usize = 0;
+            for (active.items, 0..) |a, j| {
+                if (self.end[a] > self.end[active.items[furthest]]) furthest = j;
+            }
+            const victim = active.items[furthest];
+            if (self.end[victim] > self.end[v]) {
+                self.loc[v] = self.loc[victim];
+                self.loc[victim] = .{ .slot = self.newHome() };
+                active.items[furthest] = v;
+            } else {
+                self.loc[v] = .{ .slot = self.newHome() };
+            }
+        }
+        for (f.insts.items, 0..) |*inst, id| {
+            if (self.pos[id] == NONE or inst.erased or !hasSlowPath(f, inst)) continue;
+            const p = self.pos[id];
+            for (self.loc, 0..) |loc, v| {
+                if (loc != .reg or self.home[v] != NONE) continue;
+                if (self.start[v] < p and p < self.end[v]) self.home[v] = self.newHome();
+            }
+        }
+    }
+
+    /// Whether `b` calls a function, writes a frame slot, or, outside
+    /// the entry block, has a slow path.
+    fn needsSetup(self: *const Plan, b: BlockId) bool {
+        if (b != self.order[0]) {
+            for (self.f.blocks.items[b].insts.items) |id| {
+                const inst = &self.f.insts.items[id];
+                if (!inst.erased and hasSlowPath(self.f, inst)) return true;
+            }
+        }
+        for (self.f.blocks.items[b].phis.items) |phi| {
+            if (self.loc[phi.result] == .slot) return true;
+        }
+        for (self.f.blocks.items[b].insts.items) |id| {
+            const inst = &self.f.insts.items[id];
+            if (inst.erased or self.fused[id]) continue;
+            if (inst.op == .call_global) return true;
+            if (inst.result != NONE and inst.op != .param and self.loc[inst.result] == .slot) return true;
+        }
+        return false;
+    }
+
+    /// Leave the stack checks and the filling of slots out of the entry
+    /// block when it neither calls nor writes a slot, and put them at the
+    /// start of each block it goes to that leads to one that does. Each
+    /// of those has to be reached from the entry alone, so it runs once.
+    /// A slow path in the entry block does them itself.
+    fn placeSetup(self: *Plan) !void {
+        const f = self.f;
+        const blocks = f.blocks.items.len;
+        const leads = try self.arena.alloc(bool, blocks);
+        const preds = try self.arena.alloc(u32, blocks);
+        @memset(preds, 0);
+        var successors: std.ArrayListUnmanaged(BlockId) = .empty;
+        for (self.order) |b| {
+            leads[b] = self.needsSetup(b);
+            successors.clearRetainingCapacity();
+            try f.successors(b, &successors, self.arena);
+            for (successors.items) |s| preds[s] += 1;
+        }
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (self.order) |b| {
+                if (leads[b]) continue;
+                successors.clearRetainingCapacity();
+                try f.successors(b, &successors, self.arena);
+                for (successors.items) |s| {
+                    if (leads[s]) {
+                        leads[b] = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        const entry = self.order[0];
+        if (self.needsSetup(entry) or preds[entry] != 0) return;
+        successors.clearRetainingCapacity();
+        try f.successors(entry, &successors, self.arena);
+        for (successors.items) |s| {
+            if (leads[s] and (preds[s] != 1 or f.blocks.items[s].phis.items.len != 0)) return;
+        }
+        for (successors.items) |s| self.setup_at[s] = leads[s];
+        self.setup_deferred = true;
+    }
+
+    /// Whether a slow path of an instruction in `b` does the setup
+    /// before it calls.
+    fn stubSetsUp(self: *const Plan, b: BlockId) bool {
+        return self.setup_deferred and b == self.order[0];
+    }
+
+    /// Whether the body, besides its slow paths, makes or tests nil or t.
+    fn readsNilOrT(self: *const Plan) bool {
+        for (self.order) |b| {
+            if (self.f.terminator(b).op == .branch and self.branch[b].compare == null) return true;
+            for (self.f.blocks.items[b].insts.items) |id| {
+                const inst = &self.f.insts.items[id];
+                if (inst.erased or self.fused[id]) continue;
+                if (inst.op == .not or compareCond(inst.op) != null) return true;
+            }
+        }
+        return false;
+    }
+
+    /// The register values a slow path at `p` has to keep.
+    fn liveAcross(self: *const Plan, p: u32) ![]ValueId {
+        var out: std.ArrayListUnmanaged(ValueId) = .empty;
+        for (self.loc, 0..) |loc, v| {
+            if (loc == .reg and self.start[v] < p and p < self.end[v]) try out.append(self.arena, @intCast(v));
+        }
+        return out.items;
+    }
+};
+
+/// Whether `v` is a word that can be put in the code as it is: one the
+/// collector never moves.
+fn immediate(v: Value) bool {
+    return switch (v.tag()) {
+        .fixnum, .char, .special, .single_float, .symbol => true,
+        else => false,
+    };
+}
+
+/// The address of the constant slot of `code` holding `k`, which the
+/// collector updates when it moves `k`.
+fn constantAddress(code: *const bytecode.Code, k: Value) ?usize {
+    for (code.constants) |*c| {
+        if (c.raw == k.raw) return @intFromPtr(c);
+    }
+    return null;
+}
+
+/// Whether `inst` has a slow path: an operand that is not a fixnum, or
+/// a fixnum result that may overflow, which `infer.zig` has not ruled
+/// out by giving the result a fixnum type.
+fn hasSlowPath(f: *const ir.Function, inst: *const ir.Inst) bool {
+    return switch (inst.op) {
+        .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal => true,
+        .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => f.values.items[inst.result].type != .fixnum,
+        else => false,
+    };
+}
+
+fn compareCond(op: ir.Op) ?Cond {
+    return switch (op) {
+        .less, .fix_less => .lt,
+        .greater, .fix_greater => .gt,
+        .less_equal, .fix_less_equal => .le,
+        .greater_equal, .fix_greater_equal => .ge,
+        .num_equal, .fix_num_equal, .eq => .eq,
+        else => null,
+    };
+}
+
+fn fallbackOf(op: ir.Op) Fallback {
+    return switch (op) {
+        .add, .fix_add => .add,
+        .sub, .fix_sub => .sub,
+        .mul, .fix_mul => .mul,
+        .inc, .fix_inc => .inc,
+        .dec, .fix_dec => .dec,
+        .less => .less,
+        .greater => .greater,
+        .less_equal => .less_equal,
+        .greater_equal => .greater_equal,
+        else => .num_equal,
+    };
+}
+
+/// Whether an op checks that its operands are fixnums before its fast
+/// path.
+fn checksFixnums(op: ir.Op) bool {
+    return switch (op) {
+        .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal => true,
+        else => false,
+    };
+}
+
+const Move = struct { dst: Loc, src: Loc };
+
+/// Code a lowering puts after the function's body, reached only by a
+/// branch: slow paths and the moves of a branch's taken edge.
+const Stub = union(enum) {
+    fallback: struct {
+        label: u32,
+        which: Fallback,
+        operands: [2]u8,
+        count: u8,
+        saves: []ValueId,
+        /// The value it makes, and where the fast path goes on, or the
+        /// edges of the branch it decides.
+        dst: ValueId = NONE,
+        resume_at: u32 = NONE,
+        if_true: u32 = NONE,
+        if_false: u32 = NONE,
+        setup: bool = false,
+    },
+    call_slow: struct { label: u32, symbol: Value, argc: u32, multiple: bool, done: u32 },
+    primary: struct { label: u32, resume_at: u32 },
+    edge: struct { label: u32, from: BlockId, to: BlockId },
+};
+
+/// The lowering of a plan with the assembler `A`, which encodes the
+/// operations it is made of for one target.
+fn Lowering(comptime A: type) type {
+    return struct {
+        const Self = @This();
+
+        plan: *Plan,
+        asm_: A,
+        labels: []u32,
+        epilogue: u32,
+        exhausted: u32,
+        stubs: std.ArrayListUnmanaged(Stub) = .empty,
+
+        fn run(plan: *Plan) ![]const u8 {
+            var self: Self = .{
+                .plan = plan,
+                .asm_ = A.init(plan.arena),
+                .labels = try plan.arena.alloc(u32, plan.f.blocks.items.len),
+                .epilogue = 0,
+                .exhausted = 0,
+            };
+            for (plan.order) |b| self.labels[b] = try self.asm_.newLabel();
+            self.epilogue = try self.asm_.newLabel();
+            self.exhausted = try self.asm_.newLabel();
+            self.asm_.resident = plan.readsNilOrT();
+            try self.asm_.prologue();
+            if (!plan.setup_deferred) try self.setup();
+            for (plan.order, 0..) |b, i| {
+                try self.asm_.bind(self.labels[b]);
+                if (plan.setup_at[b]) try self.setup();
+                const next: BlockId = if (i + 1 < plan.order.len) plan.order[i + 1] else NONE;
+                try self.block(b, next);
+            }
+            var i: usize = 0;
+            while (i < self.stubs.items.len) : (i += 1) try self.stub(self.stubs.items[i]);
+            try self.asm_.bind(self.exhausted);
+            try self.asm_.fail(stack_exhausted);
+            try self.asm_.bind(self.epilogue);
+            try self.asm_.epilogue();
+            return self.asm_.finish();
+        }
+
+        fn setup(self: *Self) !void {
+            const n = self.plan.positional + self.plan.frame_slots;
+            try self.asm_.setup(n, self.plan.positional, n + self.plan.out_slots, self.exhausted);
+        }
+
+        fn argSlot(self: *const Self) u32 {
+            return self.plan.positional + self.plan.frame_slots;
+        }
+
+        /// A register holding `v`, loaded into `temp` from its slot.
+        fn use(self: *Self, v: ValueId, temp: u8) !u8 {
+            return switch (self.plan.loc[v]) {
+                .reg => |r| r,
+                .slot => |s| {
+                    try self.asm_.loadSlot(temp, s);
+                    return temp;
+                },
+                .none => unreachable,
+            };
+        }
+
+        /// The register to compute `v` into.
+        fn target(self: *const Self, v: ValueId) u8 {
+            return switch (self.plan.loc[v]) {
+                .reg => |r| r,
+                else => t2,
+            };
+        }
+
+        /// The register to compute `v` into when the computation may stop
+        /// half way, leaving `x` and `y` as they were for a slow path.
+        fn targetApart(self: *const Self, v: ValueId, x: u8, y: u8) u8 {
+            const r = self.target(v);
+            return if (r == x or r == y) t2 else r;
+        }
+
+        /// Put `v`, computed into `reg`, where it is kept.
+        fn keep(self: *Self, v: ValueId, reg: u8) !void {
+            switch (self.plan.loc[v]) {
+                .reg => |r| try self.asm_.mov(r, reg),
+                .slot => |s| try self.asm_.storeSlot(reg, s),
+                .none => {},
+            }
+        }
+
+        fn move(self: *Self, dst: Loc, src: Loc) !void {
+            switch (dst) {
+                .none => {},
+                .reg => |d| switch (src) {
+                    .reg => |s| try self.asm_.mov(d, s),
+                    .slot => |s| try self.asm_.loadSlot(d, s),
+                    .none => unreachable,
+                },
+                .slot => |d| switch (src) {
+                    .reg => |s| try self.asm_.storeSlot(s, d),
+                    .slot => |s| {
+                        try self.asm_.loadSlot(t0, s);
+                        try self.asm_.storeSlot(t0, d);
+                    },
+                    .none => unreachable,
+                },
+            }
+        }
+
+        /// Make every move at once: no move's destination is written
+        /// before each move reading it has read it.
+        fn parallelMove(self: *Self, moves: []Move) !void {
+            var pending: std.ArrayListUnmanaged(Move) = .empty;
+            for (moves) |m| {
+                if (m.dst != .none and !m.dst.eql(m.src)) try pending.append(self.plan.arena, m);
+            }
+            while (pending.items.len > 0) {
+                const ready = for (pending.items, 0..) |m, i| {
+                    const read = for (pending.items, 0..) |other, j| {
+                        if (j != i and other.src.eql(m.dst)) break true;
+                    } else false;
+                    if (!read) break i;
+                } else null;
+                if (ready) |i| {
+                    try self.move(pending.items[i].dst, pending.items[i].src);
+                    _ = pending.orderedRemove(i);
+                    continue;
+                }
+                const blocked = pending.items[0].dst;
+                const saved: Loc = .{ .reg = t1 };
+                try self.move(saved, blocked);
+                for (pending.items) |*m| {
+                    if (m.src.eql(blocked)) m.src = saved;
+                }
+            }
+        }
+
+        fn edgeMoves(self: *Self, from: BlockId, to: BlockId) ![]Move {
+            var moves: std.ArrayListUnmanaged(Move) = .empty;
+            for (self.plan.f.blocks.items[to].phis.items) |phi| {
+                const src = self.plan.incomingFrom(from, phi) orelse continue;
+                try moves.append(self.plan.arena, .{ .dst = self.plan.loc[phi.result], .src = self.plan.loc[src] });
+            }
+            return moves.items;
+        }
+
+        fn block(self: *Self, b: BlockId, next: BlockId) !void {
+            const f = self.plan.f;
+            for (f.blocks.items[b].insts.items) |id| {
+                const inst = &f.insts.items[id];
+                if (inst.erased or self.plan.fused[id]) continue;
+                try self.instruction(b, next, id, inst);
+            }
+        }
+
+        fn operand(self: *const Self, inst: *const ir.Inst, i: usize) ValueId {
+            return self.plan.resolved(inst.operands[i]);
+        }
+
+        fn instruction(self: *Self, b: BlockId, next: BlockId, id: ir.InstId, inst: *ir.Inst) !void {
+            const p = self.plan.pos[id];
+            switch (inst.op) {
+                .param, .save_state => {},
+                .@"const" => {
+                    const r = self.target(inst.result);
+                    if (immediate(inst.k)) {
+                        try self.asm_.imm(r, inst.k.raw);
+                    } else {
+                        try self.asm_.loadAbs(r, constantAddress(self.plan.code, inst.k).?);
+                    }
+                    try self.keep(inst.result, r);
+                },
+                .copy, .box_bool => try self.move(self.plan.loc[inst.result], self.plan.loc[self.operand(inst, 0)]),
+                .add, .sub, .mul, .fix_add, .fix_sub, .fix_mul => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const c = try self.use(self.operand(inst, 1), t1);
+                    const slow = try self.asm_.newLabel();
+                    if (checksFixnums(inst.op)) try self.asm_.branchNotFixnum(a, c, slow);
+                    const op: Arith = switch (inst.op) {
+                        .add, .fix_add => .add,
+                        .sub, .fix_sub => .sub,
+                        else => .mul,
+                    };
+                    const r = self.targetApart(inst.result, a, c);
+                    if (!hasSlowPath(self.plan.f, inst)) {
+                        try self.asm_.arith(op, r, a, c, null);
+                        return self.keep(inst.result, r);
+                    }
+                    try self.asm_.arith(op, r, a, c, slow);
+                    try self.finishSlow(inst, p, slow, r, .{ a, c }, 2);
+                },
+                .inc, .dec, .fix_inc, .fix_dec => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const slow = try self.asm_.newLabel();
+                    if (checksFixnums(inst.op)) try self.asm_.branchNotFixnum(a, null, slow);
+                    const op: Arith = if (inst.op == .inc or inst.op == .fix_inc) .add else .sub;
+                    const r = self.targetApart(inst.result, a, a);
+                    if (!hasSlowPath(self.plan.f, inst)) {
+                        try self.asm_.arithImm(op, r, a, 8, null);
+                        return self.keep(inst.result, r);
+                    }
+                    try self.asm_.arithImm(op, r, a, 8, slow);
+                    try self.finishSlow(inst, p, slow, r, .{ a, a }, 1);
+                },
+                .less, .greater, .less_equal, .greater_equal, .num_equal, .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal, .eq => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const c = try self.use(self.operand(inst, 1), t1);
+                    const r = self.target(inst.result);
+                    if (checksFixnums(inst.op)) {
+                        const slow = try self.asm_.newLabel();
+                        try self.asm_.branchNotFixnum(a, c, slow);
+                        try self.asm_.setCmp(r, compareCond(inst.op).?, a, c);
+                        try self.keep(inst.result, r);
+                        const resume_at = try self.asm_.newLabel();
+                        try self.asm_.bind(resume_at);
+                        try self.stubs.append(self.plan.arena, .{ .fallback = .{
+                            .label = slow,
+                            .which = fallbackOf(inst.op),
+                            .operands = .{ a, c },
+                            .count = 2,
+                            .saves = try self.plan.liveAcross(p),
+                            .dst = inst.result,
+                            .resume_at = resume_at,
+                            .setup = self.plan.stubSetsUp(inst.block),
+                        } });
+                    } else {
+                        try self.asm_.setCmp(r, compareCond(inst.op).?, a, c);
+                        try self.keep(inst.result, r);
+                    }
+                },
+                .not => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const r = self.target(inst.result);
+                    try self.asm_.setNil(r, a);
+                    try self.keep(inst.result, r);
+                },
+                .call_global => try self.callGlobal(inst),
+                .jump => {
+                    const to = inst.targets[0];
+                    try self.parallelMove(try self.edgeMoves(b, to));
+                    if (to != next) try self.asm_.jump(self.labels[to]);
+                },
+                .branch => try self.branch(b, next, inst),
+                .@"return" => {
+                    const r = try self.use(self.operand(inst, 0), result_reg);
+                    try self.asm_.setReturn(r);
+                    try self.asm_.epilogue();
+                },
+                else => unreachable,
+            }
+        }
+
+        /// Keep an arithmetic result computed into `r`, and queue the
+        /// slow path that calls the standard function instead.
+        fn finishSlow(self: *Self, inst: *const ir.Inst, p: u32, slow: u32, r: u8, operands: [2]u8, count: u8) !void {
+            try self.keep(inst.result, r);
+            const resume_at = try self.asm_.newLabel();
+            try self.asm_.bind(resume_at);
+            try self.stubs.append(self.plan.arena, .{ .fallback = .{
+                .label = slow,
+                .which = fallbackOf(inst.op),
+                .operands = operands,
+                .count = count,
+                .saves = try self.plan.liveAcross(p),
+                .dst = inst.result,
+                .resume_at = resume_at,
+                .setup = self.plan.stubSetsUp(inst.block),
+            } });
+        }
+
+        fn callGlobal(self: *Self, inst: *const ir.Inst) !void {
+            const slot = self.argSlot();
+            for (inst.operands, 0..) |_, i| {
+                const r = try self.use(self.operand(inst, i), t0);
+                try self.asm_.storeSlot(r, slot + @as(u32, @intCast(i)));
+            }
+            const sym = symbol_mod.symbol(inst.k);
+            const argc: u32 = @intCast(inst.operands.len);
+            const slow = try self.asm_.newLabel();
+            const done = try self.asm_.newLabel();
+            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow);
+            try self.asm_.bind(done);
+            const tail = inst.mode == .tail;
+            try self.stubs.append(self.plan.arena, .{ .call_slow = .{ .label = slow, .symbol = inst.k, .argc = argc, .multiple = tail, .done = done } });
+            if (tail) {
+                try self.asm_.epilogue();
+                return;
+            }
+            const status = try self.asm_.newLabel();
+            const resume_at = try self.asm_.newLabel();
+            try self.asm_.branchStatus(status);
+            try self.asm_.bind(resume_at);
+            try self.keep(inst.result, result_reg);
+            try self.stubs.append(self.plan.arena, .{ .primary = .{ .label = status, .resume_at = resume_at } });
+        }
+
+        fn branch(self: *Self, b: BlockId, next: BlockId, inst: *const ir.Inst) !void {
+            const plan = self.plan.branch[b];
+            var to_true = inst.targets[0];
+            var to_false = inst.targets[1];
+            var invert = plan.invert;
+            if (to_true == next and (try self.edgeMoves(b, to_true)).len == 0) {
+                std.mem.swap(BlockId, &to_true, &to_false);
+                invert = !invert;
+            }
+            const true_moves = try self.edgeMoves(b, to_true);
+            const if_true = if (true_moves.len == 0) self.labels[to_true] else try self.asm_.newLabel();
+            const if_false = try self.asm_.newLabel();
+            if (plan.compare) |compare| {
+                var cond = compareCond(compare.op).?;
+                if (invert) cond = cond.invert();
+                const a = try self.use(self.plan.resolved(compare.operands[0]), t0);
+                const c = try self.use(self.plan.resolved(compare.operands[1]), t1);
+                if (checksFixnums(compare.op)) {
+                    const slow = try self.asm_.newLabel();
+                    try self.asm_.branchNotFixnum(a, c, slow);
+                    try self.stubs.append(self.plan.arena, .{ .fallback = .{
+                        .label = slow,
+                        .which = fallbackOf(compare.op),
+                        .operands = .{ a, c },
+                        .count = 2,
+                        .saves = try self.plan.liveAcross(self.plan.pos[self.plan.f.values.items[compare.result].inst]),
+                        .if_true = if (invert) if_false else if_true,
+                        .if_false = if (invert) if_true else if_false,
+                        .setup = self.plan.stubSetsUp(b),
+                    } });
+                }
+                try self.asm_.branchCmp(cond, a, c, if_true);
+            } else {
+                const r = try self.use(plan.value, t0);
+                try self.asm_.branchNil(r, invert, if_true);
+            }
+            try self.asm_.bind(if_false);
+            try self.parallelMove(try self.edgeMoves(b, to_false));
+            if (to_false != next) try self.asm_.jump(self.labels[to_false]);
+            if (true_moves.len > 0) try self.stubs.append(self.plan.arena, .{ .edge = .{ .label = if_true, .from = b, .to = to_true } });
+        }
+
+        fn stub(self: *Self, s: Stub) !void {
+            switch (s) {
+                .fallback => |fb| {
+                    try self.asm_.bind(fb.label);
+                    const slot = self.argSlot();
+                    for (fb.operands[0..fb.count], 0..) |r, i| try self.asm_.storeSlot(r, slot + @as(u32, @intCast(i)));
+                    if (fb.setup) try self.setup();
+                    for (fb.saves) |v| try self.asm_.storeSlot(self.plan.loc[v].reg, self.plan.home[v]);
+                    try self.asm_.callFallback(@backingInt(fb.which), fb.count, slot);
+                    try self.asm_.branchStatus(self.epilogue);
+                    if (fb.dst != NONE) try self.keep(fb.dst, result_reg);
+                    for (fb.saves) |v| try self.asm_.loadSlot(self.plan.loc[v].reg, self.plan.home[v]);
+                    if (fb.dst != NONE or fb.if_true == NONE) {
+                        try self.asm_.jump(fb.resume_at);
+                    } else {
+                        try self.asm_.branchNil(result_reg, false, fb.if_true);
+                        try self.asm_.jump(fb.if_false);
+                    }
+                },
+                .call_slow => |cs| {
+                    try self.asm_.bind(cs.label);
+                    try self.asm_.callSlow(cs.symbol.raw, cs.argc, self.argSlot(), cs.multiple);
+                    try self.asm_.jump(cs.done);
+                },
+                .primary => |pr| {
+                    try self.asm_.bind(pr.label);
+                    try self.asm_.branchStatusNotMultiple(self.epilogue);
+                    try self.asm_.callPrimary();
+                    try self.asm_.jump(pr.resume_at);
+                },
+                .edge => |e| {
+                    try self.asm_.bind(e.label);
+                    try self.parallelMove(try self.edgeMoves(e.from, e.to));
+                    try self.asm_.jump(self.labels[e.to]);
+                },
+            }
+        }
+    };
+}
+
+/// Offsets native code reads at.
+pub const offsets = struct {
+    pub const limit = @offsetOf(Context, "limit");
+    pub const floor = @offsetOf(Context, "floor");
+    pub const err = @offsetOf(Context, "err");
+    pub const nil = @offsetOf(Context, "nil");
+    pub const t = @offsetOf(Context, "t");
+    pub const fallback = @offsetOf(Context, "fallback");
+    pub const call = @offsetOf(Context, "call");
+    pub const primary = @offsetOf(Context, "primary");
+    pub const function_entry = @offsetOf(function.HeapFunction, "native_entry");
+    pub const function_arity = @offsetOf(function.HeapFunction, "native_arity");
+    pub const heap_tag: comptime_int = @backingInt(value.Tag.heap);
+    pub const function_type: comptime_int = @backingInt(heap.HeapType.function);
+};
+
+comptime {
+    std.debug.assert(offsets.t == offsets.nil + 8);
+}

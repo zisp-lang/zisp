@@ -103,6 +103,11 @@ pub const HeapFunction = struct {
     // `step` does not stop inside it: a macro expander, a function zisp's
     // own Lisp sources define, or a closure made while running one.
     step_skips: bool = false,
+    /// The machine code of a compiled function that takes exactly
+    /// `native_arity` arguments. A function without any has an arity no
+    /// call passes.
+    native_entry: usize = 0,
+    native_arity: u64 = std.math.maxInt(u64),
     payload: union {
         native: NativeFn,
         closure: Closure,
@@ -136,6 +141,10 @@ pub fn allocCompiled(h: *heap.Heap, code: *const bytecode.Code, env: []const Val
         .name = code.name,
         .payload = .{ .compiled = .{ .code = code, .env_len = @intCast(env.len) } },
     };
+    if (code.native != 0 and env.len == 0 and code.optional == 0 and !code.takes_extra) {
+        obj.native_entry = code.native;
+        obj.native_arity = code.required;
+    }
     @memcpy(obj.closedOver(), held.items());
     return Value.fromHeapAddr(@intFromPtr(obj));
 }

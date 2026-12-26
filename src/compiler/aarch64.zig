@@ -292,6 +292,22 @@ pub fn str(rt: Reg, rn: Reg, offset: u15) u32 {
     return 0xF9000000 | @as(u32, offset / 8) << 10 | rn.n() << 5 | rt.n();
 }
 
+/// `ldur rt, [rn, #offset]`: a load at any byte offset in -256..255.
+pub fn ldur(rt: Reg, rn: Reg, offset: i9) u32 {
+    return 0xF8400000 | @as(u32, @as(u9, @bitCast(offset))) << 12 | rn.n() << 5 | rt.n();
+}
+
+/// `ldurb wt, [rn, #offset]`: the byte at any offset in -256..255, zero
+/// extended.
+pub fn ldurb(rt: Reg, rn: Reg, offset: i9) u32 {
+    return 0x38400000 | @as(u32, @as(u9, @bitCast(offset))) << 12 | rn.n() << 5 | rt.n();
+}
+
+/// `ldr rt, label`: the word at `offset` bytes from the instruction.
+pub fn ldrLiteral(rt: Reg, offset: i32) u32 {
+    return 0x58000000 | words(offset, 19) << 5 | rt.n();
+}
+
 pub const Index = enum { offset, pre, post };
 
 fn pair(base: u32, index: Index, rt: Reg, rt2: Reg, rn: Reg, offset: i10) u32 {
@@ -352,6 +368,10 @@ pub fn blr(rn: Reg) u32 {
 
 pub fn br(rn: Reg) u32 {
     return 0xD61F0000 | rn.n() << 5;
+}
+
+pub fn brk(imm: u16) u32 {
+    return 0xD4200000 | @as(u32, imm) << 5;
 }
 
 fn floatRegs(base: u32, rd: FReg, rn: FReg, rm: FReg) u32 {

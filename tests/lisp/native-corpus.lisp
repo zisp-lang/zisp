@@ -1,0 +1,165 @@
+;; Every form here must evaluate to T. Each one compiles functions to
+;; machine code, with ext:*native-code* bound, and checks what calling
+;; them does.
+
+(progn
+  (defun native-corpus-define (name lambda)
+    (let ((ext:*native-code* t))
+      (compile name lambda))
+    (cl::%native-function-p (fdefinition name)))
+  (defun native-corpus-car (x) (car x))
+  (defun native-corpus-two (x) (values x 2))
+  (compile 'native-corpus-car)
+  (compile 'native-corpus-two)
+  t)
+
+;; calls to global functions
+(native-corpus-define 'native-tak
+                      '(lambda (x y z)
+                        (if (not (< y x))
+                            z
+                            (native-tak (native-tak (1- x) y z)
+                                        (native-tak (1- y) z x)
+                                        (native-tak (1- z) x y)))))
+(eql (native-tak 18 12 6) 7)
+(native-corpus-define 'native-caller '(lambda (x) (+ (native-corpus-car x) 1)))
+(eql (native-caller '(4)) 5)
+(native-corpus-define 'native-mv-tail '(lambda (x) (native-corpus-two x)))
+(equal (multiple-value-list (native-mv-tail 1)) '(1 2))
+(native-corpus-define 'native-primary '(lambda (x) (+ (native-mv-tail x) 10)))
+(eql (native-primary 1) 11)
+(native-corpus-define 'native-too-few '(lambda () (native-tak 1)))
+(eq (handler-case (native-too-few) (program-error () :program-error)) :program-error)
+(native-corpus-define 'native-undefined '(lambda () (native-corpus-undefined-function 1)))
+(eq (handler-case (native-undefined) (undefined-function () :undefined)) :undefined)
+
+;; called from bytecode
+(eql (funcall (compile nil '(lambda (x) (car (list (native-tak x 5 2))))) 3) 2)
+(equal (funcall (compile nil '(lambda (x) (multiple-value-list (native-tak x 5 2)))) 3) '(2))
+(equal (funcall (compile nil '(lambda (x) (multiple-value-list (native-mv-tail x)))) 3) '(3 2))
+(eql (funcall (compile nil '(lambda (x) (car '(1)) (native-tak x 5 2))) 3) 2)
+(equal (multiple-value-list (funcall (compile nil '(lambda (x) (car '(1)) (native-mv-tail x))) 3)) '(3 2))
+(eq (handler-case (funcall (compile nil '(lambda () (car (list (native-caller '(a)))))))
+      (type-error () :type-error))
+    :type-error)
+
+;; arithmetic
+(native-corpus-define 'native-add '(lambda (x y) (+ x y)))
+(eql (native-add 2 3) 5)
+(eql (native-add most-positive-fixnum 1) (1+ most-positive-fixnum))
+(eql (native-add 1 1.5) 2.5)
+(eql (native-add 1/2 1/3) 5/6)
+(eq (handler-case (native-add 1 'a) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-sub '(lambda (x y) (- x y)))
+(eql (native-sub 2 3) -1)
+(eql (native-sub most-negative-fixnum 1) (1- most-negative-fixnum))
+(eql (native-sub 2.5 1) 1.5)
+(native-corpus-define 'native-mul '(lambda (x y) (* x y)))
+(eql (native-mul 6 7) 42)
+(eql (native-mul -3 5) -15)
+(eql (native-mul most-positive-fixnum 2) (+ most-positive-fixnum most-positive-fixnum))
+(eql (native-mul 2 0.5) 1.0)
+(native-corpus-define 'native-inc '(lambda (x) (1+ x)))
+(eql (native-inc 41) 42)
+(eql (native-inc most-positive-fixnum) (+ most-positive-fixnum 1))
+(eql (native-inc 0.5) 1.5)
+(native-corpus-define 'native-dec '(lambda (x) (1- x)))
+(eql (native-dec 43) 42)
+(eql (native-dec most-negative-fixnum) (- most-negative-fixnum 1))
+(eql (native-dec 1.5) 0.5)
+(native-corpus-define 'native-fixnum-arithmetic
+                      '(lambda (x y)
+                        (declare (fixnum x y) (optimize (safety 0)))
+                        (+ (- (* x y) y) (1+ x) (1- y))))
+(eql (native-fixnum-arithmetic 3 4) 15)
+(eql (native-fixnum-arithmetic most-positive-fixnum 2)
+     (+ (- (* most-positive-fixnum 2) 2) (1+ most-positive-fixnum) 1))
+(native-corpus-define 'native-bounded-arithmetic
+                      '(lambda (x y)
+                        (declare (type (integer 0 1000) x y) (optimize (safety 0)))
+                        (+ (- (* x y) y) (1+ x) (1- y))))
+(eql (native-bounded-arithmetic 3 4) 15)
+(eql (native-bounded-arithmetic 1000 1000) 1001000)
+(native-corpus-define 'native-fixnum-dec
+                      '(lambda (x) (declare (fixnum x) (optimize (safety 0))) (1- x)))
+(eql (native-fixnum-dec most-negative-fixnum) (1- most-negative-fixnum))
+(native-corpus-define 'native-fixnum-sub
+                      '(lambda (x y) (declare (fixnum x y) (optimize (safety 0))) (- x y)))
+(eql (native-fixnum-sub most-negative-fixnum 1) (1- most-negative-fixnum))
+
+;; comparisons, as values and as tests
+(native-corpus-define 'native-less '(lambda (x y) (< x y)))
+(equal (list (native-less 1 2) (native-less 2 1) (native-less 1.0 2) (native-less 2 1.5)) '(t nil t nil))
+(native-corpus-define 'native-greater '(lambda (x y) (> x y)))
+(equal (list (native-greater 2 1) (native-greater 1 2) (native-greater 2.5 1)) '(t nil t))
+(native-corpus-define 'native-at-most '(lambda (x y) (<= x y)))
+(equal (list (native-at-most 1 1) (native-at-most 2 1) (native-at-most 1 1.5)) '(t nil t))
+(native-corpus-define 'native-at-least '(lambda (x y) (>= x y)))
+(equal (list (native-at-least 1 1) (native-at-least 1 2) (native-at-least 1.5 1)) '(t nil t))
+(native-corpus-define 'native-equal '(lambda (x y) (= x y)))
+(equal (list (native-equal 1 1) (native-equal 1 2) (native-equal 1 1.0)) '(t nil t))
+(native-corpus-define 'native-eq '(lambda (x y) (eq x y)))
+(equal (list (native-eq 'a 'a) (native-eq 'a 'b)) '(t nil))
+(native-corpus-define 'native-not '(lambda (x) (not x)))
+(equal (list (native-not nil) (native-not 3)) '(t nil))
+(native-corpus-define 'native-fixnum-compare
+                      '(lambda (x y)
+                        (declare (fixnum x y) (optimize (safety 0)))
+                        (native-corpus-list5 (< x y) (> x y) (<= x y) (>= x y) (= x y))))
+(progn (defun native-corpus-list5 (a b c d e) (list a b c d e)) t)
+(equal (native-fixnum-compare 1 2) '(t nil t nil nil))
+(equal (native-fixnum-compare 2 2) '(nil nil t t t))
+(native-corpus-define 'native-test '(lambda (x) (if x 1 2)))
+(equal (list (native-test t) (native-test nil)) '(1 2))
+(native-corpus-define 'native-test-not '(lambda (x) (if (not x) 1 2)))
+(equal (list (native-test-not t) (native-test-not nil)) '(2 1))
+(native-corpus-define 'native-test-less '(lambda (x y) (if (< x y) 1 2)))
+(equal (list (native-test-less 1 2) (native-test-less 2 1) (native-test-less 1.0 2) (native-test-less 2.0 1)) '(1 2 1 2))
+(native-corpus-define 'native-test-not-less '(lambda (x y) (if (not (< x y)) 1 2)))
+(equal (list (native-test-not-less 1 2) (native-test-not-less 2 1) (native-test-not-less 1.0 2) (native-test-not-less 2.0 1)) '(2 1 2 1))
+(native-corpus-define 'native-test-eq '(lambda (x y) (if (eq x y) 1 2)))
+(equal (list (native-test-eq 'a 'a) (native-test-eq 'a 'b)) '(1 2))
+(native-corpus-define 'native-test-not-in-entry
+                      '(lambda (x y) (native-corpus-car '(1)) (if (not (= x y)) 1 2)))
+(equal (list (native-test-not-in-entry 1 2) (native-test-not-in-entry 1 1)) '(1 2))
+
+;; variables, loops and phis
+(native-corpus-define 'native-fib
+                      '(lambda (n) (do ((i 0 (1+ i)) (a 0 b) (b 1 (+ a b))) ((= i n) a))))
+(eql (native-fib 10) 55)
+(eql (native-fib 100) 354224848179261915075)
+(native-corpus-define 'native-fib-calls
+                      '(lambda (n) (do ((i 0 (1+ i)) (a 0 b) (b 1 (native-add a b))) ((= i n) a))))
+(eql (native-fib-calls 100) 354224848179261915075)
+(native-corpus-define 'native-when
+                      '(lambda (x) (let ((a 5)) (when (< x 0) (setq a 7)) (+ a 1))))
+(equal (list (native-when -1) (native-when 1)) '(8 6))
+(native-corpus-define 'native-unless
+                      '(lambda (x) (let ((a 5)) (unless (< x 0) (setq a 7)) (+ a 1))))
+(equal (list (native-unless -1) (native-unless 1)) '(6 8))
+(native-corpus-define 'native-many
+                      '(lambda (x)
+                        (let ((a (+ x 1)) (b (+ x 2)) (c (+ x 3)) (d (+ x 4)) (e (+ x 5))
+                              (f (+ x 6)) (g (+ x 7)) (h (+ x 8)) (i (+ x 9)) (j (+ x 10))
+                              (k (+ x 11)) (l (+ x 12)) (m (+ x 13)) (n (+ x 14)) (o (+ x 15)))
+                          (+ o (+ n (+ m (+ l (+ k (+ j (+ i (+ h (+ g (+ f (+ e (+ d (+ c (+ b a)))))))))))))))))
+(eql (native-many 0) 120)
+(eql (native-many 0.5) 127.5)
+(native-corpus-define 'native-kept
+                      '(lambda (x y) (let ((a (+ x 1)) (b (+ x 2))) (+ (+ y 1) (+ a b)))))
+(eql (native-kept 1 1.5) 7.5)
+
+;; constants
+(native-corpus-define 'native-constant '(lambda (x) (if x '(1 2 3) "text")))
+(progn (gc) (and (equal (native-constant t) '(1 2 3)) (equal (native-constant nil) "text")))
+(native-corpus-define 'native-small-constants '(lambda () (native-corpus-list5 -1 #\a :key 1.5 12345678901)))
+(equal (native-small-constants) '(-1 #\a :key 1.5 12345678901))
+
+;; running out of stack
+(native-corpus-define 'native-deep '(lambda (n) (if (= n 0) 0 (+ 1 (native-deep (- n 1))))))
+(eql (native-deep 1000) 1000)
+(eq (handler-case (native-deep 100000000) (storage-condition () :exhausted)) :exhausted)
+
+;; a form the backend does not handle keeps the function bytecode
+(not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (car x))))
+(eql (native-corpus-bytecode '(3)) 3)

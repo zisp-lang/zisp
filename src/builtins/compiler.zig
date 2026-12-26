@@ -29,6 +29,7 @@ pub fn registerCompiler(ev: *Evaluator) !void {
     function.asFunction(try ev.defineNative("%MACROEXPAND", &macroexpandFn)).preserves_values = true;
     _ = try ev.defineNative("%DISASSEMBLY", &disassemblyFn);
     _ = try ev.defineNative("%BYTECODE-FUNCTION-P", &bytecodeFunctionPFn);
+    _ = try ev.defineNative("%NATIVE-FUNCTION-P", &nativeFunctionPFn);
     _ = try ev.defineNative("%FUNCTION-CONSTANTS", &functionConstantsFn);
     _ = try ev.defineNative("%CALL-CACHE-COUNTERS", &callCacheCountersFn);
     _ = try ev.defineNative("%RESET-CALL-CACHE-COUNTERS", &resetCallCacheCountersFn);
@@ -39,6 +40,9 @@ pub fn registerCompiler(ev: *Evaluator) !void {
     const derive = try ev.interner.internExtension("*DERIVE-FUNCTION-TYPES*");
     symbol_mod.symbol(derive).special = true;
     if (symbol_mod.symbol(derive).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(derive).value_cell = value.NIL;
+    const native_code = try ev.interner.internExtension(compiler.NATIVE_CODE);
+    symbol_mod.symbol(native_code).special = true;
+    if (symbol_mod.symbol(native_code).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(native_code).value_cell = value.NIL;
     // Set to write fasls big-endian, which is what tests the loader's
     // byte swapping.
     const big = try ev.interner.intern("*%FASL-BIG-ENDIAN*");
@@ -128,6 +132,15 @@ fn bytecodeFunctionPFn(p: *anyopaque, args: []const Value) Error!Value {
     _ = p;
     if (args.len != 1) return Error.WrongArgCount;
     return if (function.isCompiled(args[0])) value.T else value.NIL;
+}
+
+/// `(%native-function-p object)`: whether `object` is a compiled
+/// function that runs as machine code.
+fn nativeFunctionPFn(p: *anyopaque, args: []const Value) Error!Value {
+    _ = p;
+    if (args.len != 1) return Error.WrongArgCount;
+    if (!function.isCompiled(args[0])) return value.NIL;
+    return if (function.asFunction(args[0]).payload.compiled.code.native != 0) value.T else value.NIL;
 }
 
 /// `(%function-constants function)`: the constant pool of a compiled

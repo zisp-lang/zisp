@@ -1,0 +1,333 @@
+//! The operations native code is lowered to, encoded for aarch64.
+
+const std = @import("std");
+const a = @import("aarch64.zig");
+const native = @import("native.zig");
+
+const Reg = a.Reg;
+const Allocator = std.mem.Allocator;
+const offsets = native.offsets;
+
+const context: Reg = .x19;
+const frame: Reg = .x20;
+const nil: Reg = .x21;
+const t: Reg = .x22;
+const FRAME_BYTES = 48;
+
+fn condition(c: native.Cond) a.Cond {
+    return switch (c) {
+        .eq => .eq,
+        .ne => .ne,
+        .lt => .lt,
+        .ge => .ge,
+        .gt => .gt,
+        .le => .le,
+    };
+}
+
+pub const Assembler = struct {
+    pub const pool = [_]Reg{ .x2, .x3, .x4, .x5, .x6, .x7, .x8, .x9, .x10, .x11, .x12, .x13, .x14 };
+
+    allocator: Allocator,
+    words: std.ArrayListUnmanaged(u32) = .empty,
+    /// Where each label is bound, as a word index.
+    labels: std.ArrayListUnmanaged(u32) = .empty,
+    /// Whether nil and t are kept in registers, which the code saves
+    /// and restores.
+    resident: bool = true,
+    fixups: std.ArrayListUnmanaged(Fixup) = .empty,
+    /// Words loaded by `ldr` from after the code, and the loads.
+    literals: std.ArrayListUnmanaged(u64) = .empty,
+    literal_loads: std.ArrayListUnmanaged(LiteralLoad) = .empty,
+
+    const Fixup = struct {
+        at: u32,
+        label: u32,
+        kind: union(enum) { b, b_cond: a.Cond, cbnz: Reg },
+    };
+
+    const LiteralLoad = struct { at: u32, literal: u32, rt: Reg };
+
+    pub fn init(allocator: Allocator) Assembler {
+        return .{ .allocator = allocator };
+    }
+
+    fn phys(r: u8) Reg {
+        return switch (r) {
+            native.t0 => .x16,
+            native.t1 => .x17,
+            native.t2 => .x15,
+            native.result_reg => .x0,
+            else => pool[r],
+        };
+    }
+
+    fn emit(self: *Assembler, word: u32) !void {
+        try self.words.append(self.allocator, word);
+    }
+
+    pub fn newLabel(self: *Assembler) !u32 {
+        try self.labels.append(self.allocator, std.math.maxInt(u32));
+        return @intCast(self.labels.items.len - 1);
+    }
+
+    pub fn bind(self: *Assembler, label: u32) !void {
+        self.labels.items[label] = @intCast(self.words.items.len);
+    }
+
+    fn branchTo(self: *Assembler, label: u32, kind: @FieldType(Fixup, "kind")) !void {
+        try self.fixups.append(self.allocator, .{ .at = @intCast(self.words.items.len), .label = label, .kind = kind });
+        try self.emit(0);
+    }
+
+    pub fn finish(self: *Assembler) ![]const u8 {
+        for (self.fixups.items) |fixup| {
+            const offset: i32 = (@as(i32, @intCast(self.labels.items[fixup.label])) - @as(i32, @intCast(fixup.at))) * 4;
+            self.words.items[fixup.at] = switch (fixup.kind) {
+                .b => a.b(offset),
+                .b_cond => |c| a.bCond(c, offset),
+                .cbnz => |r| a.cbnz(r, offset),
+            };
+        }
+        if (self.literals.items.len > 0 and self.words.items.len % 2 != 0) try self.emit(a.brk(0));
+        const pool_start = self.words.items.len;
+        for (self.literals.items) |literal| {
+            try self.emit(@truncate(literal));
+            try self.emit(@truncate(literal >> 32));
+        }
+        for (self.literal_loads.items) |load| {
+            const offset: i32 = (@as(i32, @intCast(pool_start + load.literal * 2)) - @as(i32, @intCast(load.at))) * 4;
+            self.words.items[load.at] = a.ldrLiteral(load.rt, offset);
+        }
+        const bytes = try self.allocator.alloc(u8, self.words.items.len * 4);
+        for (self.words.items, 0..) |word, i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], word, .little);
+        return bytes;
+    }
+
+    fn movImm(self: *Assembler, rd: Reg, bits: u64) !void {
+        if (bits == 0) return self.emit(a.movz(rd, 0, 0));
+        if (~bits < 0x10000) return self.emit(a.movn(rd, @intCast(~bits), 0));
+        var first = true;
+        for (0..4) |hw| {
+            const part: u16 = @truncate(bits >> @intCast(hw * 16));
+            if (part == 0) continue;
+            try self.emit(if (first) a.movz(rd, part, @intCast(hw)) else a.movk(rd, part, @intCast(hw)));
+            first = false;
+        }
+    }
+
+    /// Load `bits` from the literal pool.
+    fn loadLiteral(self: *Assembler, rd: Reg, bits: u64) !void {
+        const index = std.mem.indexOfScalar(u64, self.literals.items, bits) orelse blk: {
+            try self.literals.append(self.allocator, bits);
+            break :blk self.literals.items.len - 1;
+        };
+        try self.literal_loads.append(self.allocator, .{ .at = @intCast(self.words.items.len), .literal = @intCast(index), .rt = rd });
+        try self.emit(0);
+    }
+
+    /// `rd = rn + imm`, for an `imm` past what one add holds.
+    fn addLarge(self: *Assembler, rd: Reg, rn: Reg, amount: u64) !void {
+        if (amount < 4096) return self.emit(a.addImm(rd, rn, @intCast(amount)));
+        try self.movImm(.x17, amount);
+        try self.emit(a.add(rd, rn, .x17));
+    }
+
+    fn slotOffset(slot: u32) u15 {
+        return @intCast(slot * 8);
+    }
+
+    pub fn prologue(self: *Assembler) !void {
+        try self.emit(a.stp(.pre, .x29, .x30, Reg.sp, -FRAME_BYTES));
+        try self.emit(a.addImm(.x29, Reg.sp, 0));
+        try self.emit(a.stp(.offset, context, frame, Reg.sp, 16));
+        if (self.resident) try self.emit(a.stp(.offset, nil, t, Reg.sp, 32));
+        try self.emit(a.mov(context, .x0));
+        try self.emit(a.mov(frame, .x1));
+        if (self.resident) try self.emit(a.ldp(.offset, nil, t, context, offsets.nil));
+    }
+
+    /// Check there is room on both stacks for the frame, and fill the
+    /// slots past the positional ones with nil.
+    pub fn setup(self: *Assembler, slots: u32, positional: u32, needed: u32, exhausted: u32) !void {
+        try self.emit(a.addImm(.x16, Reg.sp, 0));
+        try self.emit(a.ldr(.x17, context, offsets.floor));
+        try self.emit(a.cmp(.x16, .x17));
+        try self.branchTo(exhausted, .{ .b_cond = .lo });
+        try self.addLarge(.x16, frame, @as(u64, needed) * 8);
+        try self.emit(a.ldr(.x17, context, offsets.limit));
+        try self.emit(a.cmp(.x16, .x17));
+        try self.branchTo(exhausted, .{ .b_cond = .hi });
+        if (slots == positional) return;
+        const filler = try self.nilReg(.x16);
+        var slot = positional;
+        while (slot < slots) : (slot += 1) try self.emit(a.str(filler, frame, slotOffset(slot)));
+    }
+
+    pub fn epilogue(self: *Assembler) !void {
+        if (self.resident) try self.emit(a.ldp(.offset, nil, t, Reg.sp, 32));
+        try self.emit(a.ldp(.offset, context, frame, Reg.sp, 16));
+        try self.emit(a.ldp(.post, .x29, .x30, Reg.sp, FRAME_BYTES));
+        try self.emit(a.ret());
+    }
+
+    /// A register holding nil: its own, or `scratch` loaded from the
+    /// context.
+    fn nilReg(self: *Assembler, scratch: Reg) !Reg {
+        if (self.resident) return nil;
+        try self.emit(a.ldr(scratch, context, offsets.nil));
+        return scratch;
+    }
+
+    pub fn mov(self: *Assembler, dst: u8, src: u8) !void {
+        if (phys(dst) == phys(src)) return;
+        try self.emit(a.mov(phys(dst), phys(src)));
+    }
+
+    pub fn imm(self: *Assembler, dst: u8, bits: u64) !void {
+        try self.movImm(phys(dst), bits);
+    }
+
+    pub fn loadSlot(self: *Assembler, dst: u8, slot: u32) !void {
+        try self.emit(a.ldr(phys(dst), frame, slotOffset(slot)));
+    }
+
+    pub fn storeSlot(self: *Assembler, src: u8, slot: u32) !void {
+        try self.emit(a.str(phys(src), frame, slotOffset(slot)));
+    }
+
+    pub fn loadAbs(self: *Assembler, dst: u8, address: usize) !void {
+        try self.movImm(phys(dst), address);
+        try self.emit(a.ldr(phys(dst), phys(dst), 0));
+    }
+
+    pub fn jump(self: *Assembler, label: u32) !void {
+        try self.branchTo(label, .b);
+    }
+
+    pub fn branchCmp(self: *Assembler, c: native.Cond, x: u8, y: u8, label: u32) !void {
+        try self.emit(a.cmp(phys(x), phys(y)));
+        try self.branchTo(label, .{ .b_cond = condition(c) });
+    }
+
+    /// Branch when `x` is nil, or when it is not.
+    pub fn branchNil(self: *Assembler, x: u8, when_nil: bool, label: u32) !void {
+        try self.emit(a.cmp(phys(x), try self.nilReg(.x17)));
+        try self.branchTo(label, .{ .b_cond = if (when_nil) .eq else .ne });
+    }
+
+    pub fn branchNotFixnum(self: *Assembler, x: u8, y: ?u8, label: u32) !void {
+        var tested = phys(x);
+        if (y) |other| {
+            try self.emit(a.orr(.x15, phys(x), phys(other)));
+            tested = .x15;
+        }
+        try self.emit(a.tstImm(tested, 7).?);
+        try self.branchTo(label, .{ .b_cond = .ne });
+    }
+
+    pub fn setCmp(self: *Assembler, dst: u8, c: native.Cond, x: u8, y: u8) !void {
+        try self.emit(a.cmp(phys(x), phys(y)));
+        try self.emit(a.csel(phys(dst), t, nil, condition(c)));
+    }
+
+    pub fn setNil(self: *Assembler, dst: u8, x: u8) !void {
+        try self.emit(a.cmp(phys(x), nil));
+        try self.emit(a.csel(phys(dst), t, nil, .eq));
+    }
+
+    /// `dst = x op y`, branching to `overflow`, when there is one, if
+    /// the result is past the fixnums.
+    pub fn arith(self: *Assembler, op: native.Arith, dst: u8, x: u8, y: u8, overflow: ?u32) !void {
+        const d = phys(dst);
+        switch (op) {
+            .add => try self.emit(if (overflow == null) a.add(d, phys(x), phys(y)) else a.adds(d, phys(x), phys(y))),
+            .sub => try self.emit(if (overflow == null) a.sub(d, phys(x), phys(y)) else a.subs(d, phys(x), phys(y))),
+            .mul => {
+                try self.emit(a.asrImm(.x0, phys(x), 3));
+                try self.emit(a.mul(d, .x0, phys(y)));
+                const label = overflow orelse return;
+                try self.emit(a.smulh(.x1, .x0, phys(y)));
+                try self.emit(a.asrImm(.x0, d, 63));
+                try self.emit(a.cmp(.x1, .x0));
+                return self.branchTo(label, .{ .b_cond = .ne });
+            },
+        }
+        if (overflow) |label| try self.branchTo(label, .{ .b_cond = .vs });
+    }
+
+    pub fn arithImm(self: *Assembler, op: native.Arith, dst: u8, x: u8, amount: u12, overflow: ?u32) !void {
+        try self.emit(switch (op) {
+            .add => if (overflow == null) a.addImm(phys(dst), phys(x), amount) else a.addsImm(phys(dst), phys(x), amount),
+            else => if (overflow == null) a.subImm(phys(dst), phys(x), amount) else a.subsImm(phys(dst), phys(x), amount),
+        });
+        if (overflow) |label| try self.branchTo(label, .{ .b_cond = .vs });
+    }
+
+    pub fn callFallback(self: *Assembler, which: u8, count: u8, slot: u32) !void {
+        try self.emit(a.mov(.x0, context));
+        try self.emit(a.movz(.x1, which, 0));
+        try self.addLarge(.x2, frame, @as(u64, slot) * 8);
+        try self.emit(a.movz(.x3, count, 0));
+        try self.emit(a.ldr(.x16, context, offsets.fallback));
+        try self.emit(a.blr(.x16));
+    }
+
+    pub fn callPrimary(self: *Assembler) !void {
+        try self.emit(a.mov(.x0, context));
+        try self.emit(a.ldr(.x16, context, offsets.primary));
+        try self.emit(a.blr(.x16));
+    }
+
+    /// Call the function in the cell at `cell` directly when it is
+    /// native code taking `argc` arguments, and branch to `slow`
+    /// otherwise.
+    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32) !void {
+        const untag = -@as(i9, offsets.heap_tag);
+        try self.loadLiteral(.x16, cell);
+        try self.emit(a.ldr(.x16, .x16, 0));
+        try self.emit(a.andImm(.x17, .x16, 7).?);
+        try self.emit(a.cmpImm(.x17, offsets.heap_tag));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldurb(.x17, .x16, untag));
+        try self.emit(a.cmpImm(.x17, offsets.function_type));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldur(.x17, .x16, untag + offsets.function_arity));
+        try self.emit(a.cmpImm(.x17, @intCast(argc)));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldur(.x16, .x16, untag + offsets.function_entry));
+        try self.emit(a.mov(.x0, context));
+        try self.addLarge(.x1, frame, @as(u64, slot) * 8);
+        try self.emit(a.blr(.x16));
+    }
+
+    pub fn callSlow(self: *Assembler, symbol: u64, argc: u32, slot: u32, multiple: bool) !void {
+        try self.emit(a.mov(.x0, context));
+        try self.movImm(.x1, symbol);
+        try self.addLarge(.x2, frame, @as(u64, slot) * 8);
+        try self.emit(a.movz(.x3, @intCast(argc), 0));
+        try self.emit(a.movz(.x4, @intFromBool(multiple), 0));
+        try self.emit(a.ldr(.x16, context, offsets.call));
+        try self.emit(a.blr(.x16));
+    }
+
+    pub fn branchStatus(self: *Assembler, label: u32) !void {
+        try self.branchTo(label, .{ .cbnz = .x1 });
+    }
+
+    pub fn branchStatusNotMultiple(self: *Assembler, label: u32) !void {
+        try self.emit(a.cmpImm(.x1, native.Status.multiple));
+        try self.branchTo(label, .{ .b_cond = .ne });
+    }
+
+    pub fn setReturn(self: *Assembler, src: u8) !void {
+        try self.emit(a.mov(.x0, phys(src)));
+        try self.emit(a.movz(.x1, native.Status.one, 0));
+    }
+
+    pub fn fail(self: *Assembler, err: u64) !void {
+        try self.movImm(.x16, err);
+        try self.emit(a.str(.x16, context, offsets.err));
+        try self.emit(a.movz(.x1, native.Status.failed, 0));
+    }
+};

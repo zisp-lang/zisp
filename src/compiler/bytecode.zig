@@ -270,6 +270,9 @@ pub const Code = struct {
     /// compiled with `(debug 3)`.
     positions: []const Position = &.{},
     source_file: ?[]const u8 = null,
+    /// The address of the function's machine code, or 0 when it runs as
+    /// bytecode.
+    native: usize = 0,
 
     pub fn positional(self: *const Code) u32 {
         return self.required + self.optional;

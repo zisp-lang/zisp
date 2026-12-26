@@ -19,6 +19,8 @@ const symbol_mod = @import("../runtime/symbol.zig");
 const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const bytecode = @import("bytecode.zig");
+const native = @import("native.zig");
+const stack_budget = @import("../eval/stack_budget.zig");
 const interrupt = @import("../runtime/interrupt.zig");
 
 const build_options = @import("build_options");
@@ -87,7 +89,7 @@ pub const Handler = struct {
 /// arguments are not ones the instruction handles itself.
 const fallback_names = [_][]const u8{ "+", "-", "<", ">", "<=", ">=", "=", "1+", "1-", "CAR", "CDR", "*" };
 
-const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul };
+const Fallback = native.Fallback;
 
 pub const VM = struct {
     allocator: std.mem.Allocator,
@@ -375,6 +377,66 @@ pub const VM = struct {
             .optional = code.optional,
             .more = code.takes_extra,
         });
+    }
+
+    /// Run the machine code `entry` of the frame on top, whose slots
+    /// start at `base`.
+    fn runNative(self: *VM, ev: *Evaluator, entry: usize, base: usize) Error!native.Result {
+        if (ev.stack_floor == 0) ev.stack_floor = stack_budget.floorFor(@frameAddress());
+        const reserve: usize = if (self.in_reserve) 0 else RESERVE_SLOTS;
+        var context: native.Context = .{
+            .limit = @intFromPtr(self.stack.ptr + self.stack.len - reserve),
+            .floor = if (ev.in_stack_reserve) ev.stack_floor -| stack_budget.RESERVE_BYTES else ev.stack_floor,
+            .err = 0,
+            .nil = value.NIL,
+            .t = value.T,
+            .fallback = @intFromPtr(&nativeFallback),
+            .call = @intFromPtr(&nativeCall),
+            .primary = @intFromPtr(&nativePrimary),
+            .vm = self,
+            .ev = ev,
+        };
+        const run_code: native.Entry = @ptrFromInt(entry);
+        const result = run_code(&context, self.stack.ptr + base);
+        if (result.status == native.Status.failed) return @errorCast(@errorFromInt(@as(@Int(.unsigned, @bitSizeOf(anyerror)), @intCast(context.err))));
+        return result;
+    }
+
+    fn nativeFailed(context: *native.Context, err: Error) native.Result {
+        context.err = @intFromError(err);
+        return .{ .value = 0, .status = native.Status.failed };
+    }
+
+    /// Have the collector see the stack up to `end`, the first slot past
+    /// what native code is handing over.
+    fn nativeMachine(context: *native.Context, end: [*]Value) struct { *VM, *Evaluator } {
+        const vm: *VM = @ptrCast(@alignCast(context.vm));
+        vm.sp = (@intFromPtr(end) - @intFromPtr(vm.stack.ptr)) / @sizeOf(Value);
+        return .{ vm, @ptrCast(@alignCast(context.ev)) };
+    }
+
+    fn nativeFallback(context: *native.Context, which: u64, args: [*]Value, count_word: u64) callconv(.c) native.Result {
+        const count: usize = @intCast(count_word);
+        const vm, const ev = nativeMachine(context, args + count);
+        const result = vm.fallback(ev, @fromBackingInt(@intCast(which)), args[0..count]) catch |err| return nativeFailed(context, err);
+        return .{ .value = result.raw, .status = native.Status.one };
+    }
+
+    fn nativeCall(context: *native.Context, sym_raw: u64, args: [*]Value, count_word: u64, multiple: u64) callconv(.c) native.Result {
+        const count: usize = @intCast(count_word);
+        _, const ev = nativeMachine(context, args + count);
+        const sym: Value = .{ .raw = sym_raw };
+        const callee = symbol_mod.symbol(sym).function_cell;
+        if (callee.equalsRaw(value.SPECIAL_UNBOUND)) return nativeFailed(context, ev.unbound(sym, Error.UnboundFunction));
+        ev.call_form = .{ .raw = 0 };
+        const result = ev.callFunction(callee, args[0..count]) catch |err| return nativeFailed(context, err);
+        if (multiple != 0) return .{ .value = result.raw, .status = native.Status.multiple };
+        return .{ .value = result.raw, .status = native.Status.one };
+    }
+
+    fn nativePrimary(context: *native.Context) callconv(.c) native.Result {
+        const ev: *Evaluator = @ptrCast(@alignCast(context.ev));
+        return .{ .value = primary(ev).raw, .status = native.Status.one };
     }
 
     fn boolean(b: bool) Value {
@@ -987,6 +1049,28 @@ pub const VM = struct {
             const f = function.asFunction(callee);
             switch (f.kind) {
                 .compiled => {
+                    const entry = f.payload.compiled.code.native;
+                    if (entry != 0) {
+                        run.vm.frames.items[run.fi].pc = @intCast(run.pc);
+                        run.vm.sp = run.sp;
+                        const base = run.sp - argc;
+                        try run.vm.pushFrame(run.ev, callee, base, argc, if (mode == .single) .single else .multiple, .{ .raw = 0 });
+                        const result = try run.vm.runNative(run.ev, entry, base);
+                        _ = run.vm.popFrame(run.ev);
+                        run.sp = base;
+                        run.vm.sp = base;
+                        const one = result.status == native.Status.one;
+                        const made: Value = .{ .raw = result.value };
+                        switch (mode) {
+                            .tail => return finishReturn(run, one, made),
+                            .single => {
+                                run.stack[run.sp] = if (one) made else primary(run.ev);
+                                run.sp += 1;
+                            },
+                            .multiple => if (one) try setOne(run.ev, made),
+                        }
+                        break;
+                    }
                     if (mode == .tail and !f.keeps_caller) {
                         const old = try run.vm.leaveFrameForTailCall(run.ev);
                         std.mem.copyForwards(Value, run.stack[old.base .. old.base + argc], run.stack[run.sp - argc .. run.sp]);
@@ -1038,6 +1122,12 @@ pub const VM = struct {
     inline fn opReturn(run: *Run, w: u32) Error!Flow {
         const single = bytecode.opOf(w) == .@"return";
         const result = if (single) run.stack[run.sp - 1] else value.NIL;
+        return finishReturn(run, single, result);
+    }
+
+    /// Return from the running frame with `result`, or with the values
+    /// in the values register when `single` is false.
+    inline fn finishReturn(run: *Run, single: bool, result: Value) Error!Flow {
         const fr = run.vm.popFrame(run.ev);
         run.sp = fr.base;
         if (run.fi == run.entry) {
@@ -1683,6 +1773,16 @@ pub fn call(ev: *Evaluator, fn_v: Value, args: []const Value) Error!Value {
     ev.call_form = .{ .raw = 0 };
     const entry = vm.frames.items.len;
     try vm.pushFrame(ev, fn_v, start, args.len, .multiple, form);
+    const native_entry = function.asFunction(fn_v).payload.compiled.code.native;
+    if (native_entry != 0) {
+        const result = vm.runNative(ev, native_entry, start) catch |err| {
+            if (vm.recover(ev, err, entry)) |unhandled| return unhandled;
+            unreachable;
+        };
+        _ = vm.popFrame(ev);
+        if (result.status == native.Status.one) try VM.setOne(ev, .{ .raw = result.value });
+        return VM.primary(ev);
+    }
     try vm.execute(ev, entry);
     return VM.primary(ev);
 }

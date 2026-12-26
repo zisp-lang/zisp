@@ -3,6 +3,7 @@
 const std = @import("std");
 const value = @import("../runtime/value.zig");
 const heap = @import("../runtime/heap.zig");
+const symbol_mod = @import("../runtime/symbol.zig");
 const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const convert = @import("convert.zig");
@@ -17,6 +18,7 @@ pub const vm = @import("vm.zig");
 pub const executable_memory = @import("executable_memory.zig");
 pub const aarch64 = @import("aarch64.zig");
 pub const x86_64 = @import("x86_64.zig");
+pub const native = @import("native.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -46,7 +48,41 @@ pub fn compileLambda(ev: *Evaluator, name: ?[]const u8, params: Value, body: Val
     if (defines) |sym| try infer.recordDerivedType(ev, sym, result);
     const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
     const code = try emit.compileFunction(ev, arena.allocator(), f);
+    if (compilingToNativeCode(ev)) @constCast(code).native = try native.compile(arena.allocator(), f, code);
     return function.allocCompiled(ev.heap, code, &.{});
+}
+
+/// The name of the variable that says whether `compile` makes machine
+/// code for the functions the native backend handles.
+pub const NATIVE_CODE = "*NATIVE-CODE*";
+
+fn compilingToNativeCode(ev: *Evaluator) bool {
+    const sym = ev.interner.internExtension(NATIVE_CODE) catch return false;
+    const setting = symbol_mod.symbol(sym).value_cell;
+    return !setting.equalsRaw(value.NIL) and !setting.equalsRaw(value.SPECIAL_UNBOUND);
+}
+
+/// The machine code for `(lambda params . body)` on `arch`, in the null
+/// lexical environment, allocated with `allocator`, or null when the
+/// native backend does not handle it.
+pub fn machineCode(ev: *Evaluator, arch: std.Target.Cpu.Arch, params: Value, body: Value, allocator: std.mem.Allocator) Error!?[]u8 {
+    var arena = std.heap.ArenaAllocator.init(ev.allocator);
+    defer arena.deinit();
+    const pins = ev.pinMark();
+    defer ev.unpinTo(pins);
+    try ev.pin(params);
+    try ev.pin(body);
+    const chains = try ev.env.saveChains();
+    defer ev.env.restoreChains(chains);
+    ev.env.top_value = null;
+    ev.env.top_function = null;
+    var converter = try convert.Converter.init(ev, arena.allocator());
+    const l = try converter.convertLambda(null, null, params, body, null);
+    _ = try infer.run(&converter, l);
+    const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
+    const code = try emit.compileFunction(ev, arena.allocator(), f);
+    const bytes = try native.machineCode(arch, arena.allocator(), f, code) orelse return null;
+    return try allocator.dupe(u8, bytes);
 }
 
 /// Write the IR of `(lambda params . body)`, in the null lexical

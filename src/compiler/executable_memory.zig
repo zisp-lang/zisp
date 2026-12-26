@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 
 /// Whether `load` can make executable memory on this target.
 pub const supported = switch (builtin.os.tag) {
-    .macos => builtin.cpu.arch == .aarch64,
+    .macos => builtin.cpu.arch == .aarch64 or builtin.cpu.arch == .x86_64,
     .linux => builtin.cpu.arch == .x86_64,
     else => false,
 };
@@ -22,7 +22,7 @@ pub const Region = struct {
 };
 
 /// Map memory, copy `code` into it, and make it executable.
-pub const load = if (!supported) loadUnsupported else if (builtin.os.tag == .macos) loadDarwin else loadLinux;
+pub const load = if (!supported) loadUnsupported else if (builtin.cpu.arch == .aarch64) loadDarwin else loadThenProtect;
 
 fn loadUnsupported(code: []const u8) Error!Region {
     _ = code;
@@ -44,10 +44,14 @@ fn loadDarwin(code: []const u8) Error!Region {
     return .{ .bytes = bytes };
 }
 
-fn loadLinux(code: []const u8) Error!Region {
+fn loadThenProtect(code: []const u8) Error!Region {
     const bytes = try std.posix.mmap(null, code.len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
     @memcpy(bytes[0..code.len], code);
-    const rc = std.os.linux.mprotect(bytes.ptr, bytes.len, .{ .READ = true, .EXEC = true });
-    std.debug.assert(std.os.linux.errno(rc) == .SUCCESS);
+    if (builtin.os.tag == .linux) {
+        const rc = std.os.linux.mprotect(bytes.ptr, bytes.len, .{ .READ = true, .EXEC = true });
+        std.debug.assert(std.os.linux.errno(rc) == .SUCCESS);
+    } else {
+        std.debug.assert(std.c.mprotect(bytes.ptr, bytes.len, .{ .READ = true, .EXEC = true }) == 0);
+    }
     return .{ .bytes = bytes };
 }

@@ -1,0 +1,308 @@
+//! The operations native code is lowered to, encoded for x86_64 with
+//! the System V calling convention.
+
+const std = @import("std");
+const x = @import("x86_64.zig");
+const native = @import("native.zig");
+
+const Reg = x.Reg;
+const Allocator = std.mem.Allocator;
+const offsets = native.offsets;
+
+const context: Reg = .rbx;
+const frame: Reg = .r12;
+const nil: Reg = .r13;
+const t: Reg = .r14;
+
+fn condition(c: native.Cond) x.Cond {
+    return switch (c) {
+        .eq => .e,
+        .ne => .ne,
+        .lt => .l,
+        .ge => .ge,
+        .gt => .g,
+        .le => .le,
+    };
+}
+
+fn ctx(offset: usize) x.Mem {
+    return .{ .base = context, .disp = @intCast(offset) };
+}
+
+fn slotMem(slot: u32) x.Mem {
+    return .{ .base = frame, .disp = @intCast(slot * 8) };
+}
+
+pub const Assembler = struct {
+    pub const pool = [_]Reg{ .rcx, .rdx, .rsi, .rdi, .r8, .r9 };
+
+    code: x.Code,
+    /// Where each label is bound, as a byte offset.
+    labels: std.ArrayListUnmanaged(u32) = .empty,
+    /// Whether nil and t are kept in registers, which the code saves
+    /// and restores.
+    resident: bool = true,
+    /// Branches, by where each starts and how long it is, whose last
+    /// four bytes are the offset to their label.
+    fixups: std.ArrayListUnmanaged(Fixup) = .empty,
+
+    const Fixup = struct { at: u32, len: u8, label: u32 };
+
+    pub fn init(allocator: Allocator) Assembler {
+        return .{ .code = .{ .allocator = allocator } };
+    }
+
+    fn phys(r: u8) Reg {
+        return switch (r) {
+            native.t0 => .rax,
+            native.t1 => .r11,
+            native.t2 => .r10,
+            native.result_reg => .rax,
+            else => pool[r],
+        };
+    }
+
+    fn here(self: *const Assembler) u32 {
+        return @intCast(self.code.bytes.items.len);
+    }
+
+    pub fn newLabel(self: *Assembler) !u32 {
+        try self.labels.append(self.code.allocator, std.math.maxInt(u32));
+        return @intCast(self.labels.items.len - 1);
+    }
+
+    pub fn bind(self: *Assembler, label: u32) !void {
+        self.labels.items[label] = self.here();
+    }
+
+    fn fixup(self: *Assembler, at: u32, label: u32) !void {
+        try self.fixups.append(self.code.allocator, .{ .at = at, .len = @intCast(self.here() - at), .label = label });
+    }
+
+    pub fn finish(self: *Assembler) ![]const u8 {
+        const bytes = self.code.bytes.items;
+        for (self.fixups.items) |f| {
+            const next: i64 = f.at + f.len;
+            const offset: i32 = @intCast(@as(i64, self.labels.items[f.label]) - next);
+            std.mem.writeInt(i32, bytes[f.at + f.len - 4 ..][0..4], offset, .little);
+        }
+        return bytes;
+    }
+
+    fn movImm(self: *Assembler, dst: Reg, bits: u64) !void {
+        const signed: i64 = @bitCast(bits);
+        if (bits == 0) return self.code.xor32(dst, dst);
+        if (bits <= std.math.maxInt(u32)) return self.code.movImm32(dst, @intCast(bits));
+        if (std.math.cast(i32, signed)) |small| return self.code.movImm(dst, small);
+        try self.code.movImm64(dst, bits);
+    }
+
+    pub fn prologue(self: *Assembler) !void {
+        try self.code.push(.rbp);
+        try self.code.mov(.rbp, .rsp);
+        try self.code.push(context);
+        try self.code.push(frame);
+        if (self.resident) {
+            try self.code.push(nil);
+            try self.code.push(t);
+        }
+        try self.code.mov(context, .rdi);
+        try self.code.mov(frame, .rsi);
+        if (self.resident) {
+            try self.code.load(nil, ctx(offsets.nil));
+            try self.code.load(t, ctx(offsets.t));
+        }
+    }
+
+    /// Check there is room on both stacks for the frame, and fill the
+    /// slots past the positional ones with nil.
+    pub fn setup(self: *Assembler, slots: u32, positional: u32, needed: u32, exhausted: u32) !void {
+        try self.code.aluLoad(.cmp, .rsp, ctx(offsets.floor));
+        try self.jcc(.b, exhausted);
+        try self.code.lea(.rax, slotMem(needed));
+        try self.code.aluLoad(.cmp, .rax, ctx(offsets.limit));
+        try self.jcc(.a, exhausted);
+        if (slots == positional) return;
+        const filler = try self.nilReg(.rax);
+        var slot = positional;
+        while (slot < slots) : (slot += 1) try self.code.store(slotMem(slot), filler);
+    }
+
+    pub fn epilogue(self: *Assembler) !void {
+        if (self.resident) {
+            try self.code.pop(t);
+            try self.code.pop(nil);
+        }
+        try self.code.pop(frame);
+        try self.code.pop(context);
+        try self.code.pop(.rbp);
+        try self.code.ret();
+    }
+
+    /// A register holding nil: its own, or `scratch` loaded from the
+    /// context.
+    fn nilReg(self: *Assembler, scratch: Reg) !Reg {
+        if (self.resident) return nil;
+        try self.code.load(scratch, ctx(offsets.nil));
+        return scratch;
+    }
+
+    pub fn mov(self: *Assembler, dst: u8, src: u8) !void {
+        if (phys(dst) == phys(src)) return;
+        try self.code.mov(phys(dst), phys(src));
+    }
+
+    pub fn imm(self: *Assembler, dst: u8, bits: u64) !void {
+        try self.movImm(phys(dst), bits);
+    }
+
+    pub fn loadSlot(self: *Assembler, dst: u8, slot: u32) !void {
+        try self.code.load(phys(dst), slotMem(slot));
+    }
+
+    pub fn storeSlot(self: *Assembler, src: u8, slot: u32) !void {
+        try self.code.store(slotMem(slot), phys(src));
+    }
+
+    pub fn loadAbs(self: *Assembler, dst: u8, address: usize) !void {
+        try self.movImm(phys(dst), address);
+        try self.code.load(phys(dst), .{ .base = phys(dst) });
+    }
+
+    pub fn jump(self: *Assembler, label: u32) !void {
+        const at = self.here();
+        try self.code.jmp(0);
+        try self.fixup(at, label);
+    }
+
+    fn jcc(self: *Assembler, c: x.Cond, label: u32) !void {
+        const at = self.here();
+        try self.code.jcc(c, 0);
+        try self.fixup(at, label);
+    }
+
+    pub fn branchCmp(self: *Assembler, c: native.Cond, a: u8, b: u8, label: u32) !void {
+        try self.code.alu(.cmp, phys(a), phys(b));
+        try self.jcc(condition(c), label);
+    }
+
+    /// Branch when `a` is nil, or when it is not.
+    pub fn branchNil(self: *Assembler, a: u8, when_nil: bool, label: u32) !void {
+        try self.code.alu(.cmp, phys(a), try self.nilReg(.r11));
+        try self.jcc(if (when_nil) .e else .ne, label);
+    }
+
+    pub fn branchNotFixnum(self: *Assembler, a: u8, b: ?u8, label: u32) !void {
+        var tested = phys(a);
+        if (b) |other| {
+            try self.code.mov(.r10, phys(a));
+            try self.code.alu(.@"or", .r10, phys(other));
+            tested = .r10;
+        }
+        try self.code.testImm(tested, 7);
+        try self.jcc(.ne, label);
+    }
+
+    pub fn setCmp(self: *Assembler, dst: u8, c: native.Cond, a: u8, b: u8) !void {
+        try self.code.alu(.cmp, phys(a), phys(b));
+        try self.code.mov(phys(dst), nil);
+        try self.code.cmov(condition(c), phys(dst), t);
+    }
+
+    pub fn setNil(self: *Assembler, dst: u8, a: u8) !void {
+        try self.code.alu(.cmp, phys(a), nil);
+        try self.code.mov(phys(dst), nil);
+        try self.code.cmov(.e, phys(dst), t);
+    }
+
+    /// `dst = a op b`, jumping to `overflow`, when there is one, if the
+    /// result is past the fixnums.
+    pub fn arith(self: *Assembler, op: native.Arith, dst: u8, a: u8, b: u8, overflow: ?u32) !void {
+        const d = phys(dst);
+        try self.code.mov(d, phys(a));
+        switch (op) {
+            .add => try self.code.alu(.add, d, phys(b)),
+            .sub => try self.code.alu(.sub, d, phys(b)),
+            .mul => {
+                try self.code.shiftImm(.sar, d, 3);
+                try self.code.imul(d, phys(b));
+            },
+        }
+        if (overflow) |label| try self.jcc(.o, label);
+    }
+
+    pub fn arithImm(self: *Assembler, op: native.Arith, dst: u8, a: u8, amount: u12, overflow: ?u32) !void {
+        try self.code.mov(phys(dst), phys(a));
+        try self.code.aluImm(if (op == .add) .add else .sub, phys(dst), amount);
+        if (overflow) |label| try self.jcc(.o, label);
+    }
+
+    fn callContext(self: *Assembler, offset: usize) !void {
+        try self.code.load(.rax, ctx(offset));
+        try self.code.callReg(.rax);
+    }
+
+    pub fn callFallback(self: *Assembler, which: u8, count: u8, slot: u32) !void {
+        try self.code.mov(.rdi, context);
+        try self.movImm(.rsi, which);
+        try self.code.lea(.rdx, slotMem(slot));
+        try self.movImm(.rcx, count);
+        try self.callContext(offsets.fallback);
+    }
+
+    pub fn callPrimary(self: *Assembler) !void {
+        try self.code.mov(.rdi, context);
+        try self.callContext(offsets.primary);
+    }
+
+    /// Call the function in the cell at `cell` directly when it is
+    /// native code taking `argc` arguments, and jump to `slow`
+    /// otherwise.
+    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32) !void {
+        try self.movImm(.rax, cell);
+        try self.code.load(.rax, .{ .base = .rax });
+        try self.code.mov(.r11, .rax);
+        try self.code.aluImm(.@"and", .r11, 7);
+        try self.code.aluImm(.cmp, .r11, offsets.heap_tag);
+        try self.jcc(.ne, slow);
+        try self.code.load(.r11, .{ .base = .rax, .disp = -offsets.heap_tag });
+        try self.code.aluImm(.@"and", .r11, 0xff);
+        try self.code.aluImm(.cmp, .r11, offsets.function_type);
+        try self.jcc(.ne, slow);
+        try self.code.aluStoreImm(.cmp, .{ .base = .rax, .disp = @as(i32, offsets.function_arity) - offsets.heap_tag }, @intCast(argc));
+        try self.jcc(.ne, slow);
+        try self.code.load(.r11, .{ .base = .rax, .disp = @as(i32, offsets.function_entry) - offsets.heap_tag });
+        try self.code.mov(.rdi, context);
+        try self.code.lea(.rsi, slotMem(slot));
+        try self.code.callReg(.r11);
+    }
+
+    pub fn callSlow(self: *Assembler, symbol: u64, argc: u32, slot: u32, multiple: bool) !void {
+        try self.code.mov(.rdi, context);
+        try self.movImm(.rsi, symbol);
+        try self.code.lea(.rdx, slotMem(slot));
+        try self.movImm(.rcx, argc);
+        try self.movImm(.r8, @intFromBool(multiple));
+        try self.callContext(offsets.call);
+    }
+
+    pub fn branchStatus(self: *Assembler, label: u32) !void {
+        try self.code.@"test"(.rdx, .rdx);
+        try self.jcc(.ne, label);
+    }
+
+    pub fn branchStatusNotMultiple(self: *Assembler, label: u32) !void {
+        try self.code.aluImm(.cmp, .rdx, native.Status.multiple);
+        try self.jcc(.ne, label);
+    }
+
+    pub fn setReturn(self: *Assembler, src: u8) !void {
+        try self.code.mov(.rax, phys(src));
+        try self.code.xor32(.rdx, .rdx);
+    }
+
+    pub fn fail(self: *Assembler, err: u64) !void {
+        try self.code.storeImm(ctx(offsets.err), @intCast(err));
+        try self.movImm(.rdx, native.Status.failed);
+    }
+};
