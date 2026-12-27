@@ -279,3 +279,55 @@ test "an image whose machine code runs past its code section is refused" {
 
     try testing.expectError(error.FileError, Fixture.init(testing.allocator, path));
 }
+
+test "saving an image with a toplevel function but not as an executable is a program error" {
+    const fx = try Fixture.init(testing.allocator, null);
+    defer fx.deinit(testing.allocator);
+
+    try testing.expectError(error.ProgramError, fx.evalStr("(ext:save-image \"stock.zimg\" :toplevel 'car)"));
+}
+
+test "saving an executable whose toplevel names no function is a type error" {
+    const fx = try Fixture.init(testing.allocator, null);
+    defer fx.deinit(testing.allocator);
+
+    try testing.expectError(error.TypeError, fx.evalStr("(ext:save-image \"stock\" :executable t :toplevel 42)"));
+}
+
+test "a process started from a file with no image after it has no embedded image" {
+    try testing.expect(try zisp.builtins.image.embeddedImage(testing.io, testing.allocator) == null);
+}
+
+/// `runtime` followed by an image of `image_length` bytes and a trailer
+/// that names `named_length`.
+fn withTrailer(runtime: []const u8, image_length: usize, named_length: u64) ![]u8 {
+    const image = zisp.builtins.image;
+    const bytes = try testing.allocator.alloc(u8, runtime.len + image_length + image.TRAILER_BYTES);
+    @memcpy(bytes[0..runtime.len], runtime);
+    @memset(bytes[runtime.len..][0..image_length], 'i');
+    const trailer = bytes[runtime.len + image_length ..];
+    std.mem.writeInt(u64, trailer[0..8], named_length, .little);
+    std.mem.writeInt(u64, trailer[8..16], 1, .little);
+    @memcpy(trailer[16..], image.EXECUTABLE_MAGIC);
+    return bytes;
+}
+
+test "the runtime of an executable is the bytes before its image and trailer" {
+    const bytes = try withTrailer("runtime", 5, 5);
+    defer testing.allocator.free(bytes);
+
+    try testing.expectEqual(@as(usize, 7), zisp.builtins.image.runtimeLength(bytes));
+}
+
+test "a file whose trailer names more bytes than it holds is all runtime" {
+    const bytes = try withTrailer("runtime", 5, 1000);
+    defer testing.allocator.free(bytes);
+
+    try testing.expectEqual(bytes.len, zisp.builtins.image.runtimeLength(bytes));
+}
+
+test "a file with no trailer, or shorter than one, is all runtime" {
+    const runtime_only: [40]u8 = @splat('r');
+    try testing.expectEqual(@as(usize, 40), zisp.builtins.image.runtimeLength(&runtime_only));
+    try testing.expectEqual(@as(usize, 3), zisp.builtins.image.runtimeLength("abc"));
+}

@@ -25,6 +25,16 @@ fn run(init: std.process.Init) !u8 {
 
     _ = iter.next(); // program name
 
+    const embedded = try zisp.builtins.image.embeddedImage(init.io, init.gpa);
+    defer if (embedded) |image| init.gpa.free(image.bytes);
+    const start: zisp.repl.Repl.Start = if (embedded) |image| .{ .bytes = image.bytes } else .boot;
+    if (embedded) |image| if (image.toplevel) {
+        var args: std.ArrayList([]const u8) = .empty;
+        defer args.deinit(init.gpa);
+        while (iter.next()) |arg| try args.append(init.gpa, arg);
+        return runToplevel(init.gpa, init.io, image.bytes, args.items);
+    };
+
     var buf: [64][]const u8 = undefined;
     var n: usize = 0;
     while (iter.next()) |arg| : (n += 1) {
@@ -44,23 +54,24 @@ fn run(init: std.process.Init) !u8 {
             break :blk @backingInt(cli.ExitCode.user_error);
         },
         .read_only => |path| readOnlyMode(init.gpa, init.io, path),
-        .repl => replMode(init.gpa, init.io),
+        .repl => replMode(init.gpa, init.io, start),
         .run => |plan| blk: {
             defer plan.deinit(init.gpa);
-            break :blk runPlan(init.gpa, init.io, plan);
+            break :blk runPlan(init.gpa, init.io, plan, start);
         },
     };
 }
 
 /// Execute a batch plan: run each `--eval` / `--load` op in order, then a
 /// script if present, then drop into the REPL unless `--batch` was given.
-fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
+fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan, start: zisp.repl.Repl.Start) !u8 {
     var out_buf: [4096]u8 = undefined;
     var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &out_buf);
     const out = &stdout_writer.interface;
 
-    var repl = zisp.repl.Repl.initFrom(gpa, out, io, plan.image) catch |e| {
-        cli.write("zisp: cannot start from {s}: {s}\n", .{ plan.image orelse "the boot sources", @errorName(e) });
+    const from: zisp.repl.Repl.Start = if (plan.image) |path| .{ .path = path } else start;
+    var repl = zisp.repl.Repl.start(gpa, out, io, from) catch |e| {
+        cli.write("zisp: cannot start from {s}: {s}\n", .{ startName(from), @errorName(e) });
         return @backingInt(cli.ExitCode.user_error);
     };
     defer repl.deinit();
@@ -119,6 +130,47 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan) !u8 {
     return @backingInt(cli.ExitCode.success);
 }
 
+fn startName(from: zisp.repl.Repl.Start) []const u8 {
+    return switch (from) {
+        .boot => "the boot sources",
+        .path => |path| path,
+        .bytes => "the image in this executable",
+    };
+}
+
+/// Start from the image saved in this executable and call its toplevel
+/// function with `*command-line-arguments*` bound to `args`.
+fn runToplevel(gpa: std.mem.Allocator, io: std.Io, image: []const u8, args: []const []const u8) !u8 {
+    var out_buf: [4096]u8 = undefined;
+    var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &out_buf);
+    const out = &stdout_writer.interface;
+
+    var repl = zisp.repl.Repl.start(gpa, out, io, .{ .bytes = image }) catch |e| {
+        cli.write("zisp: cannot start from {s}: {s}\n", .{ startName(.{ .bytes = image }), @errorName(e) });
+        return @backingInt(cli.ExitCode.user_error);
+    };
+    defer repl.deinit();
+    repl.ev.heap.limit = defaultHeapLimit();
+
+    var stderr_writer = std.Io.File.Writer.initStreaming(std.Io.File.stderr(), io, &.{});
+    repl.ev.warn_out = &stderr_writer.interface;
+
+    var in_buf: [4096]u8 = undefined;
+    var stdin_reader = std.Io.File.Reader.initStreaming(std.Io.File.stdin(), io, &in_buf);
+    repl.ev.console_source = &stdin_reader.interface;
+
+    try bindCommandLineArgs(repl, args);
+    repl.evalForms("(funcall common-lisp::%image-toplevel)", false) catch |e| {
+        if (e != error.Quit) {
+            try out.flush();
+            reportError(repl, io, e);
+            return @backingInt(cli.ExitCode.user_error);
+        }
+    };
+    try out.flush();
+    return repl.ev.quit_code orelse @backingInt(cli.ExitCode.success);
+}
+
 fn printToStdout(io: std.Io, comptime fmt: []const u8, args: anytype) !u8 {
     var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &.{});
     try stdout_writer.interface.print(fmt, args);
@@ -154,14 +206,14 @@ fn defaultHeapLimit() ?usize {
 }
 
 /// Read all of stdin and feed it to the REPL.
-fn replMode(gpa: std.mem.Allocator, io: std.Io) !u8 {
+fn replMode(gpa: std.mem.Allocator, io: std.Io, start: zisp.repl.Repl.Start) !u8 {
     var out_buf: [4096]u8 = undefined;
     var stdout_writer = std.Io.File.Writer.initStreaming(std.Io.File.stdout(), io, &out_buf);
     const out = &stdout_writer.interface;
 
     try out.print("zisp {s}\n", .{zisp.build_options.version});
 
-    var repl = try zisp.repl.Repl.init(gpa, out, io);
+    var repl = try zisp.repl.Repl.start(gpa, out, io, start);
     defer repl.deinit();
     repl.ev.heap.limit = defaultHeapLimit();
 

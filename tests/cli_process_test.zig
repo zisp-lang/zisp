@@ -202,6 +202,108 @@ test "a script whose first line starts with #! runs as an executable" {
     try testing.expectEqual(@as(u8, 2), outcome.code);
 }
 
+/// Run `script` with `$0` the zisp executable and `$1` a temporary
+/// directory, after saving there `report`, an executable whose toplevel
+/// function is `toplevel`, defined by `definition`.
+fn withExecutable(definition: []const u8, toplevel: []const u8, script: []const u8) !Outcome {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const full = try std.fmt.allocPrint(
+        testing.allocator,
+        "\"$0\" -q --batch --eval '{s}' --eval \"(ext:save-image \\\"$1/report\\\" :executable t :toplevel '{s})\" >/dev/null && {s}",
+        .{ definition, toplevel, script },
+    );
+    defer testing.allocator.free(full);
+    return shell(full, dir);
+}
+
+test "an executable save-image writes runs its toplevel function with the command-line arguments, without zisp on the PATH" {
+    const outcome = try withExecutable(
+        "(defun report () (format t \"args: ~S~%\" ext:*command-line-arguments*) (quit 3))",
+        "report",
+        "PATH=/usr/bin:/bin \"$1/report\" bolts --help nuts",
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("args: (\"bolts\" \"--help\" \"nuts\")\n", outcome.stdout);
+    try testing.expectEqual(@as(u8, 3), outcome.code);
+}
+
+test "an executable whose toplevel function returns exits with 0" {
+    const outcome = try withExecutable("(defun report () (princ \"restocked\"))", "report", "\"$1/report\"");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("restocked", outcome.stdout);
+    try testing.expectEqual(@as(u8, 0), outcome.code);
+}
+
+test "an uncaught error in an executable's toplevel function prints its report and exits with 1" {
+    const outcome = try withExecutable("(defun report () (error \"Stock file is empty.\"))", "report", "\"$1/report\"");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("zisp: error: Stock file is empty.\n", outcome.stderr);
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}
+
+test "an executable saved without a toplevel function takes the options zisp takes and starts from its image" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "\"$0\" -q --batch --eval '(defun shelf-count () 12)' --eval '(ext:save-image \"'\"$1\"'/stock\" :executable t)' >/dev/null && " ++
+            "\"$1/stock\" -q --batch --eval '(shelf-count)' && echo '(shelf-count)' | \"$1/stock\"",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("12\nzisp 0.0.1\n* 12\n* \n", outcome.stdout);
+}
+
+test "an executable saved from an executable holds one copy of the runtime" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "\"$0\" -q --batch --eval '(ext:save-image \"'\"$1\"'/first\" :executable t)' >/dev/null && " ++
+            "\"$1/first\" -q --batch --eval '(ext:save-image \"'\"$1\"'/second\" :executable t)' >/dev/null && " ++
+            "[ $(wc -c < \"$1/second\") -lt $(( $(wc -c < \"$1/first\") + $(wc -c < \"$0\") / 2 )) ] && echo one",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("one\n", outcome.stdout);
+}
+
+test "a zisp whose file ends in a trailer naming more bytes than it holds runs as zisp" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "cat \"$0\" > \"$1/zisp\" && chmod +x \"$1/zisp\" && " ++
+            "printf '\\377\\377\\377\\377\\377\\377\\377\\177\\001\\000\\000\\000\\000\\000\\000\\000ZISPEXE\\000' >> \"$1/zisp\" && " ++
+            "\"$1/zisp\" --version",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("zisp 0.0.1\n", outcome.stdout);
+}
+
+test "an executable whose image cannot be read reports it and exits with 1" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "cat \"$0\" > \"$1/zisp\" && chmod +x \"$1/zisp\" && " ++
+            "printf 'unusable\\010\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000\\000\\000\\000\\000ZISPEXE\\000' >> \"$1/zisp\" && " ++
+            "\"$1/zisp\"",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("zisp: cannot start from the image in this executable: FileError\n", outcome.stderr);
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}
+
 test "require loads ASDF, and load-system loads a system's files in the order their dependencies set" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

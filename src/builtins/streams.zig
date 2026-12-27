@@ -104,7 +104,7 @@ fn keywordIs(ev: *Evaluator, v: Value, name: []const u8) Error!bool {
 /// The value of each keyword argument in `names`, the leftmost of each
 /// counting. An odd count, or another keyword without a true
 /// `:allow-other-keys`, is a program error.
-fn keywordArgs(comptime names: []const []const u8, ev: *Evaluator, args: []const Value) Error![names.len]?Value {
+pub fn keywordArgs(comptime names: []const []const u8, ev: *Evaluator, args: []const Value) Error![names.len]?Value {
     if (args.len % 2 != 0) return Error.ProgramError;
     var found: [names.len]?Value = @splat(null);
     var allow_other: ?bool = null;

@@ -56,12 +56,14 @@ pub const Repl = struct {
     star3: Value,
 
     pub fn init(gpa: std.mem.Allocator, out: *std.Io.Writer, io: ?std.Io) !*Repl {
-        return initFrom(gpa, out, io, null);
+        return start(gpa, out, io, .boot);
     }
 
-    /// A REPL whose session starts from the image at `image_path`, or
-    /// from the boot sources when there is none.
-    pub fn initFrom(gpa: std.mem.Allocator, out: *std.Io.Writer, io: ?std.Io, image_path: ?[]const u8) !*Repl {
+    /// Where a session starts: the boot sources, an image file, or the
+    /// bytes of an image.
+    pub const Start = union(enum) { boot, path: []const u8, bytes: []const u8 };
+
+    pub fn start(gpa: std.mem.Allocator, out: *std.Io.Writer, io: ?std.Io, from: Start) !*Repl {
         const self = try gpa.create(Repl);
         errdefer gpa.destroy(self);
         self.* = .{
@@ -93,13 +95,20 @@ pub const Repl = struct {
         self.ev.out = out;
         self.ev.io = io;
         try eval_pkg.registerStandardSpecialForms(&self.ev);
-        if (image_path) |path| {
-            try builtins.registerNatives(&self.ev);
-            try builtins.registerSystem(&self.ev);
-            try builtins.image.loadPath(&self.ev, path);
-        } else {
-            try builtins.registerStandard(&self.ev);
-            try builtins.registerSystem(&self.ev);
+        switch (from) {
+            .boot => {
+                try builtins.registerStandard(&self.ev);
+                try builtins.registerSystem(&self.ev);
+            },
+            .path, .bytes => {
+                try builtins.registerNatives(&self.ev);
+                try builtins.registerSystem(&self.ev);
+                switch (from) {
+                    .path => |path| try builtins.image.loadPath(&self.ev, path),
+                    .bytes => |bytes| try builtins.image.load(&self.ev, bytes),
+                    .boot => unreachable,
+                }
+            },
         }
         try builtins.pathnames.setStartingDefaults(&self.ev);
 

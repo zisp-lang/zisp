@@ -2,6 +2,7 @@
 //! session starts from. https://zisp.org/docs/image-format describes the layout.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const value = @import("../runtime/value.zig");
 const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
@@ -649,16 +650,104 @@ fn saveSession(ev: *Evaluator, allocator: std.mem.Allocator) ![]u8 {
     return allocator.dupe(u8, bytes);
 }
 
-/// `(ext:save-image pathname)`: write the session to the file. True.
+/// The bytes after the runtime in an executable `ext:save-image` wrote:
+/// the image, then its length and whether it has a toplevel function as
+/// little-endian u64s, then this.
+pub const EXECUTABLE_MAGIC = "ZISPEXE\x00";
+pub const TRAILER_BYTES = 16 + EXECUTABLE_MAGIC.len;
+
+/// The function an executable runs when started, held in the image.
+fn toplevelSymbol(ev: *Evaluator) !Value {
+    return ev.interner.intern("%IMAGE-TOPLEVEL");
+}
+
+/// `(ext:save-image pathname &key executable toplevel)`: write the
+/// session to the file, after a copy of this runtime when `executable` is
+/// true. True.
 fn saveImageFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
-    if (args.len != 1) return Error.WrongArgCount;
+    if (args.len < 1) return Error.WrongArgCount;
+    const keys = try streams.keywordArgs(&.{ "EXECUTABLE", "TOPLEVEL" }, ev, args[1..]);
+    const executable = if (keys[0]) |given| !given.equalsRaw(value.NIL) else false;
+    const toplevel = keys[1] orelse value.NIL;
+    const has_toplevel = !toplevel.equalsRaw(value.NIL);
+    if (has_toplevel and !executable) return Error.ProgramError;
+    if (has_toplevel and !toplevel.isSymbol() and !function.isFunction(toplevel)) return Error.TypeError;
     const io = ev.io orelse return Error.FileError;
     const path = try pathnames.hostNamestring(ev, args[0]);
-    const bytes = try saveSession(ev, ev.allocator);
+
+    const cell = &symbol_mod.symbol(try toplevelSymbol(ev)).value_cell;
+    const previous = cell.*;
+    cell.* = toplevel;
+    const saved = saveSession(ev, ev.allocator);
+    cell.* = previous;
+    const bytes = try saved;
     defer ev.allocator.free(bytes);
-    try fs.writeFile(io, path, bytes);
+    if (!executable) {
+        try fs.writeFile(io, path, bytes);
+        return value.T;
+    }
+    const runtime = try runtimeBytes(ev, io);
+    defer ev.allocator.free(runtime);
+    var trailer: [TRAILER_BYTES]u8 = undefined;
+    std.mem.writeInt(u64, trailer[0..8], bytes.len, .little);
+    std.mem.writeInt(u64, trailer[8..16], @intFromBool(has_toplevel), .little);
+    @memcpy(trailer[16..], EXECUTABLE_MAGIC);
+    try fs.writeExecutable(io, path, &.{ runtime, bytes, &trailer });
     return value.T;
+}
+
+const executables_supported = builtin.os.tag != .wasi;
+
+/// This process's executable without any image a save put after it.
+fn runtimeBytes(ev: *Evaluator, io: std.Io) Error![]u8 {
+    if (comptime !executables_supported) return Error.FileError;
+    const file = std.process.openExecutable(io, .{}) catch return Error.FileError;
+    defer file.close(io);
+    const length = file.length(io) catch return Error.FileError;
+    const whole = try ev.allocator.alloc(u8, length);
+    defer ev.allocator.free(whole);
+    if ((file.readPositionalAll(io, whole, 0) catch return Error.FileError) != length) return Error.FileError;
+    return ev.allocator.dupe(u8, whole[0..runtimeLength(whole)]);
+}
+
+const Trailer = struct { image_length: usize, toplevel: bool };
+
+/// What the trailer at the end of a file of `length` bytes ending in
+/// `tail` says, or null when it ends in none or names more bytes than
+/// the file holds.
+fn trailerIn(tail: []const u8, length: u64) ?Trailer {
+    if (tail.len != TRAILER_BYTES or !std.mem.eql(u8, tail[16..], EXECUTABLE_MAGIC)) return null;
+    const image_length = std.mem.readInt(u64, tail[0..8], .little);
+    if (image_length > length - TRAILER_BYTES) return null;
+    return .{ .image_length = @intCast(image_length), .toplevel = std.mem.readInt(u64, tail[8..16], .little) != 0 };
+}
+
+/// The length of `bytes` without the image and trailer at its end, or
+/// all of it when it ends in none.
+pub fn runtimeLength(bytes: []const u8) usize {
+    const trailer = trailerIn(bytes[bytes.len -| TRAILER_BYTES..], bytes.len) orelse return bytes.len;
+    return bytes.len - TRAILER_BYTES - trailer.image_length;
+}
+
+/// The image saved in an executable, and whether it names a toplevel
+/// function to run in place of the command line.
+pub const Embedded = struct { bytes: []u8, toplevel: bool };
+
+/// The image saved in this process's executable, its bytes owned by
+/// `allocator`, or null when it holds none.
+pub fn embeddedImage(io: std.Io, allocator: std.mem.Allocator) !?Embedded {
+    if (comptime !executables_supported) return null;
+    const file = std.process.openExecutable(io, .{}) catch return null;
+    defer file.close(io);
+    const length = try file.length(io);
+    var tail: [TRAILER_BYTES]u8 = undefined;
+    const read = try file.readPositionalAll(io, &tail, length -| TRAILER_BYTES);
+    const trailer = trailerIn(tail[0..read], length) orelse return null;
+    const bytes = try allocator.alloc(u8, trailer.image_length);
+    errdefer allocator.free(bytes);
+    if (try file.readPositionalAll(io, bytes, length - TRAILER_BYTES - trailer.image_length) != bytes.len) return error.EndOfStream;
+    return .{ .bytes = bytes, .toplevel = trailer.toplevel };
 }
 
 // --- reading ---

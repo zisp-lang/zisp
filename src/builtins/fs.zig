@@ -42,6 +42,20 @@ pub fn writeFile(io: std.Io, path: []const u8, bytes: []const u8) FsError!void {
     file_writer.interface.flush() catch return error.FileError;
 }
 
+/// Replace the file's contents with `parts` in order, creating it if need
+/// be, as a file anyone can read and run and its owner can write.
+pub fn writeExecutable(io: std.Io, path: []const u8, parts: []const []const u8) FsError!void {
+    if (comptime !available or builtin.os.tag == .wasi) return error.FileError;
+    const mode: std.Io.File.Permissions = .fromMode(0o755);
+    const file = cwd().createFile(io, path, .{ .permissions = mode }) catch return error.FileError;
+    defer file.close(io);
+    file.setPermissions(io, mode) catch return error.FileError;
+    var write_buf: [4096]u8 = undefined;
+    var file_writer = std.Io.File.Writer.init(file, io, &write_buf);
+    for (parts) |part| file_writer.interface.writeAll(part) catch return error.FileError;
+    file_writer.interface.flush() catch return error.FileError;
+}
+
 pub fn modified(io: std.Io, path: []const u8) FsError!std.Io.Timestamp {
     if (!available) return error.FileError;
     const info = cwd().statFile(io, path, .{}) catch return error.FileError;
