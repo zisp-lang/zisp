@@ -8,6 +8,7 @@ const function = @import("../eval/function.zig");
 const equality = @import("../runtime/equality.zig");
 const bytecode = @import("bytecode.zig");
 const ir = @import("ir.zig");
+const compiler = @import("compiler.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -375,6 +376,7 @@ const Lowering = struct {
         if (self.pass != .emit) return value.NIL;
         if (self.templates.get(child)) |held| return held;
         const code = try compileFunction(self.ev, self.arena, child);
+        try compiler.addNativeCode(self.ev, self.arena, child, code);
         const made = try function.allocCompiled(self.ev.heap, code, &.{});
         try self.ev.pin(made);
         try self.templates.put(self.arena, child, made);

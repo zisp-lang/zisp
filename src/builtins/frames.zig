@@ -71,6 +71,8 @@ fn keepCallerFrameFn(p: *anyopaque, args: []const Value) Error!Value {
     if (args.len != 1) return Error.WrongArgCount;
     if (!function.isFunction(args[0])) return Error.TypeError;
     function.asFunction(args[0]).keeps_caller = true;
+    // A direct tail call from machine code would replace the caller.
+    function.asFunction(args[0]).native_arity = std.math.maxInt(u64);
     return args[0];
 }
 
@@ -121,6 +123,14 @@ fn framePositionFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
     const frame = try frameAt(ev, args[0]);
+    if (frame.position) |written| {
+        var held = ev.heap.protect();
+        defer held.close();
+        try held.push(try ev.heap.allocString(written.file));
+        try held.push(Value.fromFixnum(written.line));
+        try held.push(Value.fromFixnum(written.column));
+        return ev.heap.list(held.items());
+    }
     return positionOf(ev, frame.form);
 }
 

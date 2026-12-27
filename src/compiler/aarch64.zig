@@ -297,6 +297,11 @@ pub fn ldur(rt: Reg, rn: Reg, offset: i9) u32 {
     return 0xF8400000 | @as(u32, @as(u9, @bitCast(offset))) << 12 | rn.n() << 5 | rt.n();
 }
 
+/// `stur rt, [rn, #offset]`: a store at any byte offset in -256..255.
+pub fn stur(rt: Reg, rn: Reg, offset: i9) u32 {
+    return 0xF8000000 | @as(u32, @as(u9, @bitCast(offset))) << 12 | rn.n() << 5 | rt.n();
+}
+
 /// `ldurb wt, [rn, #offset]`: the byte at any offset in -256..255, zero
 /// extended.
 pub fn ldurb(rt: Reg, rn: Reg, offset: i9) u32 {

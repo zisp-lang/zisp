@@ -64,7 +64,12 @@ pub const CallFrame = struct {
     args: []const Value,
     form: Value,
     chain_mark: usize,
+    /// Where the call was written, for a call machine code made, which
+    /// keeps no form.
+    position: ?CallPosition = null,
 };
+
+pub const CallPosition = struct { file: []const u8, line: u32, column: u32 };
 
 /// A call a tail call replaced, kept so a backtrace still lists it.
 /// `frame` is the index in `call_frames` of the call that replaced it,
@@ -300,6 +305,7 @@ pub const Evaluator = struct {
     /// compiled function the tenured space holds is not reached by a
     /// collection of the nursery, and neither is what its code refers to.
     codes: std.ArrayListUnmanaged(*const bytecode.Code) = .empty,
+    native_codes: std.ArrayListUnmanaged(*const bytecode.Code) = .empty,
     /// While `compile-file` is writing a binary fasl, the code of each
     /// load-time form, compiled as the form is processed.
     fasl_codes: ?*std.ArrayListUnmanaged(*const bytecode.Code) = null,
@@ -337,6 +343,7 @@ pub const Evaluator = struct {
         }
         if (self.vm) |machine_state| machine_state.deinit();
         self.codes.deinit(self.allocator);
+        self.native_codes.deinit(self.allocator);
         self.natives.deinit(self.allocator);
         self.finalizers.deinit(self.allocator);
         self.pending.deinit(self.allocator);
@@ -375,6 +382,30 @@ pub const Evaluator = struct {
 
     pub fn registerCode(self: *Evaluator, code: *const bytecode.Code) Error!void {
         try self.codes.append(self.allocator, code);
+    }
+
+    /// Keep `code`, which has machine code, among the ones `nativeCodeAt`
+    /// searches, in order of address.
+    pub fn registerNativeCode(self: *Evaluator, code: *const bytecode.Code) Error!void {
+        var at = self.native_codes.items.len;
+        while (at > 0 and self.native_codes.items[at - 1].native > code.native) at -= 1;
+        try self.native_codes.insert(self.allocator, at, code);
+    }
+
+    /// The code whose machine code holds `address`.
+    pub fn nativeCodeAt(self: *const Evaluator, address: usize) ?*const bytecode.Code {
+        var low: usize = 0;
+        var high = self.native_codes.items.len;
+        while (low < high) {
+            const middle = (low + high) / 2;
+            const code = self.native_codes.items[middle];
+            if (address < code.native) {
+                high = middle;
+            } else if (address >= code.native + code.native_len) {
+                low = middle + 1;
+            } else return code;
+        }
+        return null;
     }
 
     /// Hold values on the Lisp stack for as long as the caller needs

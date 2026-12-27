@@ -99,7 +99,7 @@ test "compile corpus" {
 
 test "native code corpus" {
     const checked = try runCorpus("native", @embedFile("lisp/native-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 117), checked);
+    try testing.expectEqual(@as(u32, 131), checked);
 }
 
 test "eval and compile corpus" {
@@ -124,12 +124,12 @@ test "compiled closures share their bindings" {
 
 test "call site caches" {
     const checked = try runCorpus("inline-cache", @embedFile("lisp/inline-cache.lisp"));
-    try testing.expectEqual(@as(u32, 5), checked);
+    try testing.expectEqual(@as(u32, 6), checked);
 }
 
 test "optimize levels" {
     const checked = try runCorpus("optimize-levels", @embedFile("lisp/optimize-levels.lisp"));
-    try testing.expectEqual(@as(u32, 13), checked);
+    try testing.expectEqual(@as(u32, 14), checked);
 }
 
 test "inline expansion" {

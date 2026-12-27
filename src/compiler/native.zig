@@ -34,8 +34,15 @@ pub const Context = extern struct {
     fallback: usize,
     call: usize,
     primary: usize,
+    retarget: usize,
     vm: *anyopaque,
     ev: *anyopaque,
+    /// The frame the VM entered native code with, as a slot address.
+    entry: usize,
+    /// The machine frame pointer and the frame of the native function
+    /// that made the latest runtime call.
+    fp: usize = 0,
+    frame: usize = 0,
 };
 
 /// A native function's value, and what `status` says it is.
@@ -50,8 +57,16 @@ pub const Status = struct {
     pub const failed: u64 = 2;
 };
 
-/// `fn (context, frame slot 0) Result`.
-pub const Entry = *const fn (*Context, [*]Value) callconv(.c) Result;
+/// `fn (context, frame slot 0, machine code) Result`: run machine code
+/// from the VM, with the registers it keeps for the whole run loaded.
+pub const Enter = *const fn (*Context, [*]Value, usize) callconv(.c) Result;
+
+/// How the host enters machine code, when it has a backend.
+pub const enter: ?Enter = switch (builtin.cpu.arch) {
+    .aarch64 => @ptrCast(&native_aarch64.enter),
+    .x86_64 => @ptrCast(&native_x86_64.enter),
+    else => null,
+};
 
 /// `fn (context, fallback, arguments, count) Result`.
 pub const FallbackFn = *const fn (*Context, u64, [*]Value, u64) callconv(.c) Result;
@@ -59,6 +74,10 @@ pub const FallbackFn = *const fn (*Context, u64, [*]Value, u64) callconv(.c) Res
 pub const CallFn = *const fn (*Context, u64, [*]Value, u64, u64) callconv(.c) Result;
 /// `fn (context) Result`: the primary value of the values register.
 pub const PrimaryFn = *const fn (*Context) callconv(.c) Result;
+/// `fn (context, function, count) Result`: a tail call from the frame the
+/// VM entered native code with is about to run `function` there, with
+/// `count` arguments.
+pub const RetargetFn = *const fn (*Context, u64, u64) callconv(.c) Result;
 
 /// The standard functions a primitive's slow path calls, numbered as the
 /// VM numbers them.
@@ -66,20 +85,38 @@ pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equ
 
 pub const stack_exhausted: u64 = @intFromError(error.StackExhausted);
 
+/// The host's machine frame layout, for walking native frames.
+pub const host_frame = switch (builtin.cpu.arch) {
+    .aarch64 => native_aarch64,
+    else => native_x86_64,
+};
+
 /// The address of machine code for `f`, whose bytecode is `code`, or 0
 /// when the target has no backend or `f` holds a form the backend does
 /// not handle.
-pub fn compile(arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !usize {
-    if (!executable_memory.supported) return 0;
-    const bytes = try machineCode(builtin.cpu.arch, arena, f, code) orelse return 0;
-    const region = executable_memory.load(bytes) catch return 0;
-    return @intFromPtr(region.bytes.ptr);
+pub fn compile(arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?Loaded {
+    if (!executable_memory.supported) return null;
+    const made = try machineCode(builtin.cpu.arch, arena, f, code) orelse return null;
+    const region = executable_memory.load(made.bytes) catch return null;
+    return .{ .address = @intFromPtr(region.bytes.ptr), .len = made.bytes.len, .sites = made.sites };
 }
+
+/// A call to a global function that returns to `offset` in the code,
+/// written as `form`, whose callee's frame starts `frame` slots into the
+/// caller's.
+pub const Site = struct { offset: u32, form: Value, frame: u32 };
+
+pub const MachineCode = struct { bytes: []const u8, sites: []const Site };
+
+pub const Loaded = struct { address: usize, len: usize, sites: []const Site };
+
+/// The labels of a tail call's detour through `retarget`, out of line.
+pub const Retarget = struct { entered: u32, replaced: u32 };
 
 /// Machine code for `f` on `arch`, which need not be the host's, or
 /// null when there is no backend for `arch` or `f` holds a form the
 /// backend does not handle.
-pub fn machineCode(arch: std.Target.Cpu.Arch, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?[]const u8 {
+pub fn machineCode(arch: std.Target.Cpu.Arch, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?MachineCode {
     return switch (arch) {
         .aarch64 => try lower(native_aarch64.Assembler, arena, f, code),
         .x86_64 => try lower(native_x86_64.Assembler, arena, f, code),
@@ -87,7 +124,7 @@ pub fn machineCode(arch: std.Target.Cpu.Arch, arena: Allocator, f: *ir.Function,
     };
 }
 
-fn lower(comptime A: type, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?[]const u8 {
+fn lower(comptime A: type, arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?MachineCode {
     var plan = try Plan.make(arena, f, code, A.pool.len) orelse return null;
     return try Lowering(A).run(&plan);
 }
@@ -173,6 +210,10 @@ const Plan = struct {
     /// frame's slots with nil, when the entry block leaves that to them.
     setup_at: []bool,
     setup_deferred: bool = false,
+    /// Whether the blocks before the setup run without a machine frame,
+    /// and which blocks those are.
+    frameless: bool = false,
+    before_setup: []bool,
     calls: std.ArrayListUnmanaged(u32) = .empty,
     positional: u32,
     frame_slots: u32 = 0,
@@ -205,6 +246,7 @@ const Plan = struct {
             .fused = try arena.alloc(bool, f.insts.items.len),
             .branch = try arena.alloc(BranchPlan, f.blocks.items.len),
             .setup_at = try arena.alloc(bool, f.blocks.items.len),
+            .before_setup = try arena.alloc(bool, f.blocks.items.len),
             .positional = code.positional(),
             .pool_size = pool_size,
         };
@@ -212,6 +254,7 @@ const Plan = struct {
         @memset(plan.fused, false);
         @memset(plan.branch, .{});
         @memset(plan.setup_at, false);
+        @memset(plan.before_setup, false);
         if (!plan.handled()) return null;
         try plan.fuseBranches();
         try plan.number();
@@ -251,7 +294,7 @@ const Plan = struct {
                     .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => {},
                     .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal => {},
                     .call_global => switch (inst.mode) {
-                        .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len))),
+                        .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len)) + 1),
                         .multiple => return false,
                     },
                     else => return false,
@@ -559,25 +602,43 @@ const Plan = struct {
         }
         for (successors.items) |s| self.setup_at[s] = leads[s];
         self.setup_deferred = true;
+        try self.placeFrame();
+    }
+
+    /// Leave the machine frame to the setup too, when no block runs both
+    /// before the setup and after it.
+    fn placeFrame(self: *Plan) !void {
+        const f = self.f;
+        const after = try self.arena.alloc(bool, f.blocks.items.len);
+        @memset(after, false);
+        var work: std.ArrayListUnmanaged(BlockId) = .empty;
+        var successors: std.ArrayListUnmanaged(BlockId) = .empty;
+        for (self.order) |b| {
+            if (self.setup_at[b]) try work.append(self.arena, b);
+        }
+        while (work.pop()) |b| {
+            if (after[b]) continue;
+            after[b] = true;
+            successors.clearRetainingCapacity();
+            try f.successors(b, &successors, self.arena);
+            try work.appendSlice(self.arena, successors.items);
+        }
+        try work.append(self.arena, self.order[0]);
+        while (work.pop()) |b| {
+            if (self.before_setup[b] or self.setup_at[b]) continue;
+            if (after[b]) return;
+            self.before_setup[b] = true;
+            successors.clearRetainingCapacity();
+            try f.successors(b, &successors, self.arena);
+            try work.appendSlice(self.arena, successors.items);
+        }
+        self.frameless = true;
     }
 
     /// Whether a slow path of an instruction in `b` does the setup
     /// before it calls.
     fn stubSetsUp(self: *const Plan, b: BlockId) bool {
         return self.setup_deferred and b == self.order[0];
-    }
-
-    /// Whether the body, besides its slow paths, makes or tests nil or t.
-    fn readsNilOrT(self: *const Plan) bool {
-        for (self.order) |b| {
-            if (self.f.terminator(b).op == .branch and self.branch[b].compare == null) return true;
-            for (self.f.blocks.items[b].insts.items) |id| {
-                const inst = &self.f.insts.items[id];
-                if (inst.erased or self.fused[id]) continue;
-                if (inst.op == .not or compareCond(inst.op) != null) return true;
-            }
-        }
-        return false;
     }
 
     /// The register values a slow path at `p` has to keep.
@@ -674,6 +735,7 @@ const Stub = union(enum) {
         setup: bool = false,
     },
     call_slow: struct { label: u32, symbol: Value, argc: u32, multiple: bool, done: u32 },
+    retarget: struct { labels: Retarget, argc: u32, slot: u32 },
     primary: struct { label: u32, resume_at: u32 },
     edge: struct { label: u32, from: BlockId, to: BlockId },
 };
@@ -690,8 +752,9 @@ fn Lowering(comptime A: type) type {
         epilogue: u32,
         exhausted: u32,
         stubs: std.ArrayListUnmanaged(Stub) = .empty,
+        sites: std.ArrayListUnmanaged(Site) = .empty,
 
-        fn run(plan: *Plan) ![]const u8 {
+        fn run(plan: *Plan) !MachineCode {
             var self: Self = .{
                 .plan = plan,
                 .asm_ = A.init(plan.arena),
@@ -702,12 +765,14 @@ fn Lowering(comptime A: type) type {
             for (plan.order) |b| self.labels[b] = try self.asm_.newLabel();
             self.epilogue = try self.asm_.newLabel();
             self.exhausted = try self.asm_.newLabel();
-            self.asm_.resident = plan.readsNilOrT();
-            try self.asm_.prologue();
+            if (!plan.frameless) try self.asm_.prologue();
             if (!plan.setup_deferred) try self.setup();
             for (plan.order, 0..) |b, i| {
                 try self.asm_.bind(self.labels[b]);
-                if (plan.setup_at[b]) try self.setup();
+                if (plan.setup_at[b]) {
+                    if (plan.frameless) try self.asm_.prologue();
+                    try self.setup();
+                }
                 const next: BlockId = if (i + 1 < plan.order.len) plan.order[i + 1] else NONE;
                 try self.block(b, next);
             }
@@ -717,7 +782,7 @@ fn Lowering(comptime A: type) type {
             try self.asm_.fail(stack_exhausted);
             try self.asm_.bind(self.epilogue);
             try self.asm_.epilogue();
-            return self.asm_.finish();
+            return .{ .bytes = try self.asm_.finish(), .sites = self.sites.items };
         }
 
         fn setup(self: *Self) !void {
@@ -921,7 +986,11 @@ fn Lowering(comptime A: type) type {
                 .@"return" => {
                     const r = try self.use(self.operand(inst, 0), result_reg);
                     try self.asm_.setReturn(r);
-                    try self.asm_.epilogue();
+                    if (self.plan.frameless and self.plan.before_setup[b]) {
+                        try self.asm_.ret();
+                    } else {
+                        try self.asm_.epilogue();
+                    }
                 },
                 else => unreachable,
             }
@@ -949,14 +1018,23 @@ fn Lowering(comptime A: type) type {
             const slot = self.argSlot();
             for (inst.operands, 0..) |_, i| {
                 const r = try self.use(self.operand(inst, i), t0);
-                try self.asm_.storeSlot(r, slot + @as(u32, @intCast(i)));
+                try self.asm_.storeSlot(r, slot + 1 + @as(u32, @intCast(i)));
             }
             const sym = symbol_mod.symbol(inst.k);
             const argc: u32 = @intCast(inst.operands.len);
             const slow = try self.asm_.newLabel();
             const done = try self.asm_.newLabel();
             const tail = inst.mode == .tail;
-            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow, tail);
+            var detour: ?Retarget = null;
+            if (tail) {
+                detour = .{ .entered = try self.asm_.newLabel(), .replaced = try self.asm_.newLabel() };
+                try self.stubs.append(self.plan.arena, .{ .retarget = .{ .labels = detour.?, .argc = argc, .slot = slot } });
+            }
+            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow, detour);
+            if (!tail) {
+                try self.sites.append(self.plan.arena, .{ .offset = self.asm_.position(), .form = inst.form, .frame = slot + 1 });
+                try self.asm_.returnedFrom(slot);
+            }
             try self.asm_.bind(done);
             try self.stubs.append(self.plan.arena, .{ .call_slow = .{ .label = slow, .symbol = inst.k, .argc = argc, .multiple = tail, .done = done } });
             if (tail) {
@@ -1019,12 +1097,15 @@ fn Lowering(comptime A: type) type {
                     try self.asm_.bind(fb.label);
                     const slot = self.argSlot();
                     for (fb.operands[0..fb.count], 0..) |r, i| try self.asm_.storeSlot(r, slot + @as(u32, @intCast(i)));
+                    const framed = fb.setup and self.plan.frameless;
+                    if (framed) try self.asm_.prologue();
                     if (fb.setup) try self.setup();
                     for (fb.saves) |v| try self.asm_.storeSlot(self.plan.loc[v].reg, self.plan.home[v]);
                     try self.asm_.callFallback(@backingInt(fb.which), fb.count, slot);
                     try self.asm_.branchStatus(self.epilogue);
                     if (fb.dst != NONE) try self.keep(fb.dst, result_reg);
                     for (fb.saves) |v| try self.asm_.loadSlot(self.plan.loc[v].reg, self.plan.home[v]);
+                    if (framed) try self.asm_.leave();
                     if (fb.dst != NONE or fb.if_true == NONE) {
                         try self.asm_.jump(fb.resume_at);
                     } else {
@@ -1032,9 +1113,14 @@ fn Lowering(comptime A: type) type {
                         try self.asm_.jump(fb.if_false);
                     }
                 },
+                .retarget => |rt| {
+                    try self.asm_.bind(rt.labels.entered);
+                    try self.asm_.retarget(rt.argc, rt.slot, self.epilogue);
+                    try self.asm_.jump(rt.labels.replaced);
+                },
                 .call_slow => |cs| {
                     try self.asm_.bind(cs.label);
-                    try self.asm_.callSlow(cs.symbol.raw, cs.argc, self.argSlot(), cs.multiple);
+                    try self.asm_.callSlow(cs.symbol.raw, cs.argc, self.argSlot() + 1, cs.multiple);
                     try self.asm_.jump(cs.done);
                 },
                 .primary => |pr| {
@@ -1063,6 +1149,10 @@ pub const offsets = struct {
     pub const fallback = @offsetOf(Context, "fallback");
     pub const call = @offsetOf(Context, "call");
     pub const primary = @offsetOf(Context, "primary");
+    pub const retarget = @offsetOf(Context, "retarget");
+    pub const entry = @offsetOf(Context, "entry");
+    pub const fp = @offsetOf(Context, "fp");
+    pub const frame = @offsetOf(Context, "frame");
     pub const function_entry = @offsetOf(function.HeapFunction, "native_entry");
     pub const function_arity = @offsetOf(function.HeapFunction, "native_arity");
     pub const heap_tag: comptime_int = @backingInt(value.Tag.heap);

@@ -83,6 +83,8 @@ test "the aarch64 encoders make the bytes the assembler makes for each instructi
         A.str(.x21, A.Reg.sp, 0),
         A.ldur(.x0, .x16, -3),
         A.ldur(.x9, .x17, 253),
+        A.stur(.x16, .x20, -8),
+        A.stur(.x9, .x17, 255),
         A.ldurb(.x0, .x16, -3),
         A.ldurb(.x2, .x3, 255),
         A.ldrLiteral(.x16, 16),

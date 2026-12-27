@@ -393,11 +393,13 @@ pub const VM = struct {
             .fallback = @intFromPtr(&nativeFallback),
             .call = @intFromPtr(&nativeCall),
             .primary = @intFromPtr(&nativePrimary),
+            .retarget = @intFromPtr(&nativeRetarget),
             .vm = self,
             .ev = ev,
+            .entry = @intFromPtr(self.stack.ptr + base),
         };
-        const run_code: native.Entry = @ptrFromInt(entry);
-        const result = run_code(&context, self.stack.ptr + base);
+        const enter = native.enter orelse unreachable;
+        const result = enter(&context, self.stack.ptr + base, entry);
         if (result.status == native.Status.failed) return @errorCast(@errorFromInt(@as(@Int(.unsigned, @bitSizeOf(anyerror)), @intCast(context.err))));
         return result;
     }
@@ -415,16 +417,67 @@ pub const VM = struct {
         return .{ vm, @ptrCast(@alignCast(context.ev)) };
     }
 
+    /// List the native calls between the frame the VM entered native code
+    /// with and the one making a runtime call among the calls in
+    /// progress, and return how many were in progress before them.
+    fn nativeCallFrames(context: *native.Context, vm: *VM, ev: *Evaluator) Error!usize {
+        const mark = ev.call_frames.items.len;
+        var found: std.ArrayListUnmanaged(eval_mod.CallFrame) = .empty;
+        defer found.deinit(ev.allocator);
+        var fp = context.fp;
+        var frame_address = context.frame;
+        while (frame_address != context.entry) {
+            const slots: [*]Value = @ptrFromInt(frame_address);
+            const fn_v = (slots - 1)[0];
+            const returns_to = machineWord(fp, native.host_frame.return_address_offset);
+            const caller = ev.nativeCodeAt(returns_to) orelse break;
+            const site = callSite(caller, returns_to - caller.native) orelse break;
+            try found.append(ev.allocator, .{
+                .function = fn_v,
+                .args = slots[0..@intCast(function.asFunction(fn_v).native_arity)],
+                .form = .{ .raw = 0 },
+                .chain_mark = vm.chain_mark,
+                .position = if (site.line == 0) null else .{ .file = caller.native_file.?, .line = site.line, .column = site.column },
+            });
+            frame_address -= site.frame * @sizeOf(Value);
+            fp = machineWord(fp, native.host_frame.caller_fp_offset);
+        }
+        try ev.call_frames.ensureUnusedCapacity(ev.allocator, found.items.len);
+        var index = found.items.len;
+        while (index > 0) {
+            index -= 1;
+            ev.call_frames.appendAssumeCapacity(found.items[index]);
+        }
+        return mark;
+    }
+
+    fn machineWord(fp: usize, offset: isize) usize {
+        const address: *const usize = @ptrFromInt(@as(usize, @intCast(@as(isize, @intCast(fp)) + offset)));
+        return address.*;
+    }
+
+    /// The call in `code` that returns to `offset`.
+    fn callSite(code: *const bytecode.Code, offset: usize) ?bytecode.NativeSite {
+        for (code.native_sites) |site| {
+            if (site.offset == offset) return site;
+        }
+        return null;
+    }
+
     fn nativeFallback(context: *native.Context, which: u64, args: [*]Value, count_word: u64) callconv(.c) native.Result {
         const count: usize = @intCast(count_word);
         const vm, const ev = nativeMachine(context, args + count);
+        const mark = nativeCallFrames(context, vm, ev) catch |err| return nativeFailed(context, err);
+        defer ev.popCallFrames(mark);
         const result = vm.fallback(ev, @fromBackingInt(@intCast(which)), args[0..count]) catch |err| return nativeFailed(context, err);
         return .{ .value = result.raw, .status = native.Status.one };
     }
 
     fn nativeCall(context: *native.Context, sym_raw: u64, args: [*]Value, count_word: u64, multiple: u64) callconv(.c) native.Result {
         const count: usize = @intCast(count_word);
-        _, const ev = nativeMachine(context, args + count);
+        const vm, const ev = nativeMachine(context, args + count);
+        const mark = nativeCallFrames(context, vm, ev) catch |err| return nativeFailed(context, err);
+        defer ev.popCallFrames(mark);
         const sym: Value = .{ .raw = sym_raw };
         const callee = symbol_mod.symbol(sym).function_cell;
         if (callee.equalsRaw(value.SPECIAL_UNBOUND)) return nativeFailed(context, ev.unbound(sym, Error.UnboundFunction));
@@ -432,6 +485,26 @@ pub const VM = struct {
         const result = ev.callFunction(callee, args[0..count]) catch |err| return nativeFailed(context, err);
         if (multiple != 0) return .{ .value = result.raw, .status = native.Status.multiple };
         return .{ .value = result.raw, .status = native.Status.one };
+    }
+
+    /// Make the innermost call in progress, the one the VM entered native
+    /// code for, stand for `fn_raw` with `count` arguments, keeping the
+    /// call it replaces as a tail caller.
+    fn nativeRetarget(context: *native.Context, fn_raw: u64, count: u64) callconv(.c) native.Result {
+        const vm: *VM = @ptrCast(@alignCast(context.vm));
+        const ev: *Evaluator = @ptrCast(@alignCast(context.ev));
+        ev.keepTailCaller() catch |err| return nativeFailed(context, err);
+        const callee: Value = .{ .raw = fn_raw };
+        const slots: [*]Value = @ptrFromInt(context.entry);
+        const replaced = &ev.call_frames.items[ev.call_frames.items.len - 1];
+        replaced.function = callee;
+        replaced.args = slots[0..@intCast(count)];
+        replaced.form = .{ .raw = 0 };
+        replaced.position = null;
+        const running = &vm.frames.items[vm.frames.items.len - 1];
+        running.function = callee;
+        running.code = function.asFunction(callee).payload.compiled.code;
+        return .{ .value = 0, .status = native.Status.one };
     }
 
     fn nativePrimary(context: *native.Context) callconv(.c) native.Result {

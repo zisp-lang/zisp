@@ -48,8 +48,36 @@ pub fn compileLambda(ev: *Evaluator, name: ?[]const u8, params: Value, body: Val
     if (defines) |sym| try infer.recordDerivedType(ev, sym, result);
     const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
     const code = try emit.compileFunction(ev, arena.allocator(), f);
-    if (compilingToNativeCode(ev)) @constCast(code).native = try native.compile(arena.allocator(), f, code);
+    try addNativeCode(ev, arena.allocator(), f, code);
     return function.allocCompiled(ev.heap, code, &.{});
+}
+
+/// Give `code`, made from `f`, machine code too when `*native-code*` is
+/// true and the backend handles `f`.
+pub fn addNativeCode(ev: *Evaluator, arena: std.mem.Allocator, f: *ir.Function, code: *const bytecode.Code) Error!void {
+    if (!compilingToNativeCode(ev)) return;
+    const loaded = try native.compile(arena, f, code) orelse return;
+    try attachNativeCode(ev, @constCast(code), loaded);
+}
+
+/// Give `code` its machine code, with the place each call in it was
+/// written, and let the evaluator find it by address.
+fn attachNativeCode(ev: *Evaluator, code: *bytecode.Code, loaded: native.Loaded) Error!void {
+    const allocator = ev.heap.allocator;
+    const sites = try allocator.alloc(bytecode.NativeSite, loaded.sites.len);
+    for (loaded.sites, sites) |site, *kept| {
+        kept.* = .{ .offset = site.offset, .line = 0, .column = 0, .frame = site.frame };
+        const table = ev.positions orelse continue;
+        if (site.form.raw == 0) continue;
+        const pos = table.userPosition(site.form) orelse continue;
+        if (code.native_file == null) code.native_file = try allocator.dupe(u8, pos.file);
+        kept.line = @intCast(pos.line);
+        kept.column = @intCast(pos.column);
+    }
+    code.native_sites = sites;
+    code.native_len = loaded.len;
+    code.native = loaded.address;
+    try ev.registerNativeCode(code);
 }
 
 /// The name of the variable that says whether `compile` makes machine
@@ -81,8 +109,8 @@ pub fn machineCode(ev: *Evaluator, arch: std.Target.Cpu.Arch, params: Value, bod
     _ = try infer.run(&converter, l);
     const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
     const code = try emit.compileFunction(ev, arena.allocator(), f);
-    const bytes = try native.machineCode(arch, arena.allocator(), f, code) orelse return null;
-    return try allocator.dupe(u8, bytes);
+    const made = try native.machineCode(arch, arena.allocator(), f, code) orelse return null;
+    return try allocator.dupe(u8, made.bytes);
 }
 
 /// Write the IR of `(lambda params . body)`, in the null lexical

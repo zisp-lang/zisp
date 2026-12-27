@@ -237,6 +237,11 @@ pub const POLYMORPHIC_TARGETS = 4;
 /// at.
 pub const Position = struct { pc: u32, line: u32, column: u32 };
 
+/// Where a call machine code makes to a global function was written,
+/// keyed by the offset in the code the call returns to. A line of 0
+/// means no position was recorded.
+pub const NativeSite = struct { offset: u32, line: u32, column: u32, frame: u32 };
+
 /// One compiled function body: the instructions, the constants they
 /// refer to, and what a call to it binds.
 pub const Code = struct {
@@ -273,6 +278,10 @@ pub const Code = struct {
     /// The address of the function's machine code, or 0 when it runs as
     /// bytecode.
     native: usize = 0,
+    native_len: usize = 0,
+    /// The calls the machine code makes to global functions, in order.
+    native_sites: []const NativeSite = &.{},
+    native_file: ?[]const u8 = null,
 
     pub fn positional(self: *const Code) u32 {
         return self.required + self.optional;

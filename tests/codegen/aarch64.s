@@ -45,6 +45,8 @@ str x9, [x20, #16]
 str x21, [sp]
 ldur x0, [x16, #-3]
 ldur x9, [x17, #253]
+stur x16, [x20, #-8]
+stur x9, [x17, #255]
 ldurb w0, [x16, #-3]
 ldurb w2, [x3, #255]
 ldr x16, .+16

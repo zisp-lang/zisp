@@ -2,7 +2,10 @@
 ;;
 ;; What each `optimize` quality changes in compiled code, read off
 ;; `disassemble`'s listing. https://zisp.org/docs/optimize-levels says what each
-;; level does.
+;; level does. The call-site counters below are bytecode's, so native code
+;; is turned off.
+
+(progn (setq ext:*native-code* nil) t)
 
 (progn
   (defun optimize-listing (function)
@@ -79,9 +82,8 @@
   (defun optimize-loop-fast (n)
     (declare (optimize (speed 3)))
     (let ((sum 0)) (dotimes (i n sum) (setq sum (+ sum (optimize-double i))))))
-  (let ((ext:*native-code* nil))
-    (compile 'optimize-loop-slow)
-    (compile 'optimize-loop-fast))
+  (compile 'optimize-loop-slow)
+  (compile 'optimize-loop-fast)
   (and (eql (optimize-loop-slow 1000) (optimize-loop-fast 1000))
        (>= (reduce #'+ (mapcar (lambda (site) (+ (getf site :monomorphic) (getf site :misses)))
                                (cl::%call-site-counters #'optimize-loop-slow)))

@@ -11,6 +11,12 @@
   (defun native-corpus-two (x) (values x 2))
   (defun native-corpus-collect () (gc) (make-list 1000) nil)
   (defun native-corpus-pair (a b) (cons a b))
+  (defun native-corpus-throw (x) (throw 'native-tag x))
+  (defvar *native-corpus-exit* nil)
+  (defun native-corpus-exit (x) (funcall *native-corpus-exit* x))
+  (defun native-corpus-names ()
+    (list (cl::%frame-function-name 0) (cl::%frame-function-name 1)
+          (first (first (cl::%frame-tail-callers 1)))))
   (compile 'native-corpus-car)
   (compile 'native-corpus-two)
   t)
@@ -24,6 +30,10 @@
                                         (native-tak (1- y) z x)
                                         (native-tak (1- z) x y)))))
 (eql (native-tak 18 12 6) 7)
+(= (native-tak 18.0 12 6) 7)
+(native-corpus-define 'native-merge
+                      '(lambda (x y) (not (if (< x 0) (native-corpus-car y) y))))
+(equal (list (native-merge -1 '(nil)) (native-merge 1 nil) (native-merge 1 2)) '(t t nil))
 (native-corpus-define 'native-caller '(lambda (x) (+ (native-corpus-car x) 1)))
 (eql (native-caller '(4)) 5)
 (native-corpus-define 'native-mv-tail '(lambda (x) (native-corpus-two x)))
@@ -166,7 +176,35 @@
 (equal (native-held-across-slow-path (list (list 1 2 3)) most-positive-fixnum)
        (cons (* 2 most-positive-fixnum) '(1 2 3)))
 
+;; non-local exits pass through native frames
+(native-corpus-define 'native-throw-deep
+                      '(lambda (n) (if (= n 0) (native-corpus-throw 7) (+ 1 (native-throw-deep (- n 1))))))
+(eql (catch 'native-tag (native-throw-deep 50)) 7)
+(native-corpus-define 'native-exit-deep
+                      '(lambda (n) (if (= n 0) (native-corpus-exit 7) (+ 1 (native-exit-deep (- n 1))))))
+(eql (block out
+       (let ((*native-corpus-exit* (lambda (x) (return-from out (* x 2)))))
+         (native-exit-deep 30)))
+     14)
+(let ((seen 0))
+  (tagbody
+     (let ((*native-corpus-exit* (lambda (x) (setq seen x) (go done))))
+       (native-exit-deep 10))
+   done)
+  (eql seen 7))
+(eq (handler-case (let ((*native-corpus-exit* (lambda (x) (error "Stopped at ~d." x))))
+                    (native-exit-deep 20))
+      (simple-error () :caught))
+    :caught)
+(let ((cleaned nil))
+  (and (eql (catch 'native-tag (unwind-protect (native-throw-deep 5) (setq cleaned t))) 7)
+       cleaned))
+(eql (native-tak 18 12 6) 7)
+
 ;; a tail call to native code replaces the caller's frame
+(native-corpus-define 'native-tail-b '(lambda (x) (native-corpus-pair (native-corpus-names) x)))
+(native-corpus-define 'native-tail-a '(lambda (x) (native-tail-b x)))
+(equal (car (native-tail-a 1)) '("NATIVE-CORPUS-NAMES" "NATIVE-TAIL-B" "NATIVE-TAIL-A"))
 (native-corpus-define 'native-count '(lambda (n acc) (if (= n 0) acc (native-count (1- n) (1+ acc)))))
 (eql (native-count 1000000 0) 1000000)
 (native-corpus-define 'native-even '(lambda (n) (if (= n 0) t (native-odd (1- n)))))

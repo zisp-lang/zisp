@@ -12,7 +12,7 @@ const context: Reg = .x19;
 const frame: Reg = .x20;
 const nil: Reg = .x21;
 const t: Reg = .x22;
-const FRAME_BYTES = 48;
+const FRAME_BYTES = 16;
 
 fn condition(c: native.Cond) a.Cond {
     return switch (c) {
@@ -25,6 +25,35 @@ fn condition(c: native.Cond) a.Cond {
     };
 }
 
+/// Where a native function's machine frame keeps, from its frame
+/// pointer, the frame pointer of its caller and the address it returns
+/// to.
+pub const caller_fp_offset = 0;
+pub const return_address_offset = 8;
+
+/// Run `code` with the context, nil and t in the registers native code
+/// keeps them in for the whole run, and `frame` as its frame.
+pub fn enter() callconv(.naked) void {
+    asm volatile (std.fmt.comptimePrint(
+            \\stp x29, x30, [sp, #-48]!
+            \\mov x29, sp
+            \\stp x19, x20, [sp, #16]
+            \\stp x21, x22, [sp, #32]
+            \\mov x19, x0
+            \\mov x20, x1
+            \\ldp x21, x22, [x19, #{d}]
+            \\blr x2
+            \\ldp x21, x22, [sp, #32]
+            \\ldp x19, x20, [sp, #16]
+            \\ldp x29, x30, [sp], #48
+            \\ret
+        , .{offsets.nil}));
+}
+
+/// Where a tail call from the frame the VM entered goes to have the
+/// runtime retarget it, and where it comes back.
+pub const Retarget = native.Retarget;
+
 pub const Assembler = struct {
     pub const pool = [_]Reg{ .x2, .x3, .x4, .x5, .x6, .x7, .x8, .x9, .x10, .x11, .x12, .x13, .x14 };
 
@@ -32,9 +61,6 @@ pub const Assembler = struct {
     words: std.ArrayListUnmanaged(u32) = .empty,
     /// Where each label is bound, as a word index.
     labels: std.ArrayListUnmanaged(u32) = .empty,
-    /// Whether nil and t are kept in registers, which the code saves
-    /// and restores.
-    resident: bool = true,
     fixups: std.ArrayListUnmanaged(Fixup) = .empty,
     /// Words loaded by `ldr` from after the code, and the loads.
     literals: std.ArrayListUnmanaged(u64) = .empty,
@@ -137,14 +163,14 @@ pub const Assembler = struct {
         return @intCast(slot * 8);
     }
 
+    /// Push the machine frame the frame walk follows.
     pub fn prologue(self: *Assembler) !void {
         try self.emit(a.stp(.pre, .x29, .x30, Reg.sp, -FRAME_BYTES));
         try self.emit(a.addImm(.x29, Reg.sp, 0));
-        try self.emit(a.stp(.offset, context, frame, Reg.sp, 16));
-        if (self.resident) try self.emit(a.stp(.offset, nil, t, Reg.sp, 32));
-        try self.emit(a.mov(context, .x0));
-        try self.emit(a.mov(frame, .x1));
-        if (self.resident) try self.emit(a.ldp(.offset, nil, t, context, offsets.nil));
+    }
+
+    pub fn leave(self: *Assembler) !void {
+        try self.emit(a.ldp(.post, .x29, .x30, Reg.sp, FRAME_BYTES));
     }
 
     /// Check there is room on both stacks for the frame, and fill the
@@ -158,30 +184,18 @@ pub const Assembler = struct {
         try self.emit(a.ldr(.x17, context, offsets.limit));
         try self.emit(a.cmp(.x16, .x17));
         try self.branchTo(exhausted, .{ .b_cond = .hi });
-        if (slots == positional) return;
-        const filler = try self.nilReg(.x16);
         var slot = positional;
-        while (slot < slots) : (slot += 1) try self.emit(a.str(filler, frame, slotOffset(slot)));
+        while (slot < slots) : (slot += 1) try self.emit(a.str(nil, frame, slotOffset(slot)));
     }
 
     pub fn epilogue(self: *Assembler) !void {
-        try self.restore();
+        try self.leave();
         try self.emit(a.ret());
     }
 
-    /// Put back the registers and the stack as the caller had them.
-    fn restore(self: *Assembler) !void {
-        if (self.resident) try self.emit(a.ldp(.offset, nil, t, Reg.sp, 32));
-        try self.emit(a.ldp(.offset, context, frame, Reg.sp, 16));
-        try self.emit(a.ldp(.post, .x29, .x30, Reg.sp, FRAME_BYTES));
-    }
-
-    /// A register holding nil: its own, or `scratch` loaded from the
-    /// context.
-    fn nilReg(self: *Assembler, scratch: Reg) !Reg {
-        if (self.resident) return nil;
-        try self.emit(a.ldr(scratch, context, offsets.nil));
-        return scratch;
+    /// Return from a function that has not pushed its machine frame.
+    pub fn ret(self: *Assembler) !void {
+        try self.emit(a.ret());
     }
 
     pub fn mov(self: *Assembler, dst: u8, src: u8) !void {
@@ -217,7 +231,7 @@ pub const Assembler = struct {
 
     /// Branch when `x` is nil, or when it is not.
     pub fn branchNil(self: *Assembler, x: u8, when_nil: bool, label: u32) !void {
-        try self.emit(a.cmp(phys(x), try self.nilReg(.x17)));
+        try self.emit(a.cmp(phys(x), nil));
         try self.branchTo(label, .{ .b_cond = if (when_nil) .eq else .ne });
     }
 
@@ -270,6 +284,7 @@ pub const Assembler = struct {
     }
 
     pub fn callFallback(self: *Assembler, which: u8, count: u8, slot: u32) !void {
+        try self.noteFrame();
         try self.emit(a.mov(.x0, context));
         try self.emit(a.movz(.x1, which, 0));
         try self.addLarge(.x2, frame, @as(u64, slot) * 8);
@@ -291,7 +306,7 @@ pub const Assembler = struct {
     /// takes `argc` arguments, which are in the slots from `slot`, or go
     /// to `slow`. A tail call moves the arguments to the frame's first
     /// slots and jumps, so the callee's frame replaces this one.
-    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: bool) !void {
+    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
         const untag = -@as(i9, offsets.heap_tag);
         try self.loadLiteral(.x16, cell);
         try self.emit(a.ldr(.x16, .x16, 0));
@@ -304,24 +319,68 @@ pub const Assembler = struct {
         try self.emit(a.ldur(.x17, .x16, untag + offsets.function_arity));
         try self.emit(a.cmpImm(.x17, @intCast(argc)));
         try self.branchTo(slow, .{ .b_cond = .ne });
-        try self.emit(a.ldur(.x16, .x16, untag + offsets.function_entry));
-        try self.emit(a.mov(.x0, context));
-        if (tail) {
-            if (slot != 0) {
-                for (0..argc) |i| {
-                    try self.loadSlot(native.t1, slot + @as(u32, @intCast(i)));
-                    try self.storeSlot(native.t1, @intCast(i));
-                }
+        if (tail) |labels| {
+            try self.emit(a.ldr(.x17, context, offsets.entry));
+            try self.emit(a.cmp(frame, .x17));
+            try self.branchTo(labels.entered, .{ .b_cond = .eq });
+            try self.emit(a.stur(.x16, frame, -8));
+            try self.bind(labels.replaced);
+            try self.emit(a.ldur(.x16, .x16, untag + offsets.function_entry));
+            for (0..argc) |i| {
+                try self.loadSlot(native.t1, slot + 1 + @as(u32, @intCast(i)));
+                try self.storeSlot(native.t1, @intCast(i));
             }
-            try self.emit(a.mov(.x1, frame));
-            try self.restore();
+            try self.leave();
             return self.emit(a.br(.x16));
         }
-        try self.addLarge(.x1, frame, @as(u64, slot) * 8);
+        try self.emit(a.str(.x16, frame, slotOffset(slot)));
+        try self.emit(a.ldur(.x16, .x16, untag + offsets.function_entry));
+        const callee_frame = @as(u64, slot + 1) * 8;
+        try self.addLarge(frame, frame, callee_frame);
         try self.emit(a.blr(.x16));
     }
 
+    /// Point the frame register back at this frame after a direct call
+    /// whose arguments started at `slot`.
+    pub fn returnedFrom(self: *Assembler, slot: u32) !void {
+        const callee_frame = @as(u64, slot + 1) * 8;
+        if (callee_frame < 4096) return self.emit(a.subImm(frame, frame, @intCast(callee_frame)));
+        try self.movImm(.x17, callee_frame);
+        try self.emit(a.sub(frame, frame, .x17));
+    }
+
+    /// Have the runtime make the frame the VM entered stand for the
+    /// function a tail call from it is about to run, which is in x16 and
+    /// stays there.
+    pub fn retarget(self: *Assembler, argc: u32, slot: u32, failed: u32) !void {
+        try self.emit(a.str(.x16, frame, slotOffset(slot)));
+        try self.emit(a.mov(.x0, context));
+        try self.emit(a.mov(.x1, .x16));
+        try self.movImm(.x2, argc);
+        try self.emit(a.ldr(.x16, context, offsets.retarget));
+        try self.emit(a.blr(.x16));
+        try self.branchStatus(failed);
+        try self.emit(a.ldr(.x16, frame, slotOffset(slot)));
+    }
+
+    /// Where the next instruction goes, in bytes from the start.
+    pub fn position(self: *const Assembler) u32 {
+        return @intCast(self.words.items.len * 4);
+    }
+
+    /// Leave the frame pointer and the frame where a runtime entry finds
+    /// them.
+    fn noteFrame(self: *Assembler) !void {
+        try self.emit(a.str(.x29, context, offsets.fp));
+        try self.emit(a.str(frame, context, offsets.frame));
+    }
+
+    /// Call the function in `symbol`'s cell through the runtime, with
+    /// the arguments in the slots from `slot`. The slot before them,
+    /// which a direct call puts the callee in, gets NIL.
     pub fn callSlow(self: *Assembler, symbol: u64, argc: u32, slot: u32, multiple: bool) !void {
+        try self.emit(a.str(nil, frame, slotOffset(slot - 1)));
+        try self.noteFrame();
         try self.emit(a.mov(.x0, context));
         try self.movImm(.x1, symbol);
         try self.addLarge(.x2, frame, @as(u64, slot) * 8);
@@ -341,7 +400,7 @@ pub const Assembler = struct {
     }
 
     pub fn setReturn(self: *Assembler, src: u8) !void {
-        try self.emit(a.mov(.x0, phys(src)));
+        if (phys(src) != .x0) try self.emit(a.mov(.x0, phys(src)));
         try self.emit(a.movz(.x1, native.Status.one, 0));
     }
 

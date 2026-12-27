@@ -67,7 +67,7 @@ fn expectMachineCodeFor(arch: std.Target.Cpu.Arch) !void {
     var made: std.StringHashMapUnmanaged(usize) = .empty;
     defer made.deinit(testing.allocator);
     try corpusMachineCode(fx, arch, &made);
-    try testing.expectEqual(@as(u32, 46), made.count());
+    try testing.expectEqual(@as(u32, 51), made.count());
     try testing.expect(made.get("NATIVE-BOUNDED-ARITHMETIC").? < made.get("NATIVE-FIXNUM-ARITHMETIC").?);
     var it = made.iterator();
     while (it.next()) |entry| {
