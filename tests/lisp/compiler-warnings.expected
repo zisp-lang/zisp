@@ -1,0 +1,13 @@
+undefined-function-and-variable 1 1 T T
+function-defined-later-in-the-file 0 0 NIL NIL
+variable-defined-with-defvar 0 0 NIL NIL
+assignment-to-an-undeclared-variable 1 0 T T
+variable-declared-special-where-it-is-read 0 0 NIL NIL
+nothing-undefined 0 0 NIL NIL
+function-quoted-with-sharp-quote 0 1 T NIL
+lambda-with-undefined-function-and-variable 1 1 T T
+lambda-with-nothing-undefined 0 0 NIL NIL
+unit-defining-the-function-with-setf-fdefinition 0 1 NIL NIL
+unit-defining-the-function-with-defun 0 0 NIL NIL
+unit-defining-the-function-with-compile 0 1 NIL NIL
+function-defined-before-the-call-is-compiled 0 0 NIL NIL

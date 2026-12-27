@@ -66,6 +66,9 @@ fn runCorpusIn(name: []const u8, text: []const u8, run_mode: Mode, room: ?usize)
     const fx = try Fixture.init(testing.allocator);
     defer fx.deinit(testing.allocator);
     if (room) |bytes| fx.heap.limit = fx.heap.heldBytes() + bytes;
+    var buffer: [256]u8 = undefined;
+    var sink = std.Io.Writer.Discarding.init(&buffer);
+    fx.ev.out = &sink.writer;
     if (run_mode != .interpreted) {
         const mode = try fx.interner.internExtension("*EVALUATOR-MODE*");
         symbol_mod.symbol(mode).value_cell = try fx.interner.internKeyword("COMPILE");

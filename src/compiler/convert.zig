@@ -369,6 +369,14 @@ pub const Converter = struct {
         return self;
     }
 
+    /// Note a reference to a global variable that is neither special nor
+    /// constant.
+    fn noteFreeVariable(self: *Converter, sym: Value) Error!void {
+        const s = symbol_mod.symbol(sym);
+        if (s.special or s.constant) return;
+        try special_forms.noteInCompilationUnit(self.ev, .variables, sym);
+    }
+
     pub fn node(self: *Converter, n: Node) !*Node {
         const made = try self.arena.create(Node);
         made.* = n;
@@ -704,7 +712,7 @@ pub const Converter = struct {
                 return self.node(.{ .local_ref = v });
             },
             .special => {},
-        };
+        } else try self.noteFreeVariable(sym);
         return self.node(.{ .global_ref = sym });
     }
 
@@ -776,6 +784,7 @@ pub const Converter = struct {
         if (head.equalsRaw(self.sym_apply) and nodes.len >= 2) {
             return self.node(.{ .apply = .{ .callee = nodes[0], .args = nodes[1..] } });
         }
+        if (env_mod.Env.globalFunction(head) == null) try special_forms.noteInCompilationUnit(self.ev, .called, head);
         return self.node(.{ .call_global = .{ .sym = head, .args = nodes, .form = form } });
     }
 
@@ -1057,7 +1066,7 @@ pub const Converter = struct {
                     continue;
                 },
                 .special => {},
-            };
+            } else try self.noteFreeVariable(sym);
             try nodes.append(self.arena, try self.node(.{ .global_set = .{ .sym = sym, .value = v } }));
         }
         if (!rest.equalsRaw(value.NIL)) return Error.BadArgList;
@@ -1145,6 +1154,7 @@ pub const Converter = struct {
                     return self.node(.{ .local_ref = v });
                 }
             }
+            if (env_mod.Env.globalFunction(arg) == null) try special_forms.noteInCompilationUnit(self.ev, .called, arg);
             return self.node(.{ .function_ref = arg });
         }
         if (!arg.isCons()) return Error.TypeError;
@@ -1599,6 +1609,7 @@ pub const Converter = struct {
         const sym = try self.ev.functionNameSymbol(given);
         const after = heap.cdr(args);
         if (!after.isCons()) return Error.BadArgList;
+        try special_forms.noteInCompilationUnit(self.ev, .defined, sym);
         const l = try self.convertLambda(self.lambda, symbol_mod.symbol(sym).name, heap.car(after), heap.cdr(after), blockName(given));
         // A function proclaimed inline where it is defined keeps the
         // expansion its calls are expanded into, when nothing lexical

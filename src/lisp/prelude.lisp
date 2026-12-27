@@ -1343,15 +1343,6 @@ KEYS unless the first :allow-other-keys among them is true."
                     `(apply (lambda ,(cadr no-error) ,@(cddr no-error)) (cdr ,outcome))
                     `(values-list (cdr ,outcome))))))))
 
-;; The two flags say no warnings were signaled and nothing failed.
-(defun compile (name &optional definition)
-  (let ((fn (cond ((functionp definition) (%compile-function definition name))
-                  ((consp definition) (%compile-lambda definition name))
-                  ((null name) (error "COMPILE needs a name or a definition."))
-                  (t (%compile-function (symbol-function name) name)))))
-    (when name (setf (symbol-function name) fn))
-    (values (or name fn) nil nil)))
-
 (defmacro define-symbol-macro (symbol expansion)
   `(progn (%define-symbol-macro ',symbol ',expansion) ',symbol))
 
@@ -1450,10 +1441,6 @@ KEYS unless the first :allow-other-keys among them is true."
 
 (defmacro step (form)
   `(%step (lambda () ,form)))
-
-(defmacro with-compilation-unit ((&rest options) &body body)
-  (declare (ignore options))
-  `(progn ,@body))
 
 ;; `trace` wraps each named global function so each call and its values
 ;; are written to *trace-output*; `untrace` puts the function back. Each

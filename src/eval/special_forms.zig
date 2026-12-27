@@ -430,12 +430,34 @@ fn blockBody(ev: *Evaluator, name: Value, body: Value) Error!Value {
     return ev.heap.listWithTail(held.items()[0..prefix_len], held.items()[prefix_len + 2]);
 }
 
+/// The lists an open compilation unit keeps, in the order
+/// `with-compilation-unit` makes them: the global functions compiled
+/// calls reach that were not defined when the call was compiled, the
+/// free variables that are neither special nor constant, and the
+/// functions `defun` defined.
+pub const UnitList = enum(u2) { called, variables, defined };
+
+/// Add `sym` to one of the lists of the compilation unit open now, if
+/// one is and the list does not hold it already.
+pub fn noteInCompilationUnit(ev: *Evaluator, list: UnitList, sym: Value) Error!void {
+    const unit = symbol_mod.symbol(try ev.interner.intern("*%COMPILATION-UNIT*")).value_cell;
+    if (!unit.isCons()) return;
+    var cell = unit;
+    for (0..@backingInt(list)) |_| cell = heap.cdr(cell);
+    var names = heap.car(cell);
+    while (names.isCons()) : (names = heap.cdr(names)) {
+        if (heap.car(names).equalsRaw(sym)) return;
+    }
+    heap.setCar(ev.heap, cell, try ev.heap.allocCons(sym, heap.car(cell)));
+}
+
 fn defun(ev: *Evaluator, args: Value) Error!Value {
     if (!args.isCons()) return Error.BadArgList;
     const given = heap.car(args);
     const name = try ev.functionNameSymbol(given);
     const after_name = heap.cdr(args);
     if (!after_name.isCons()) return Error.BadArgList;
+    try noteInCompilationUnit(ev, .defined, name);
     const params = heap.car(after_name);
     try lambda_list.validate(ev, params, false);
     const body = try blockBody(ev, blockName(given), heap.cdr(after_name));

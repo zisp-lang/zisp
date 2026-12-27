@@ -718,4 +718,61 @@ is caught on the way out and offered to the clauses there."
           package-error-package stream-error-stream file-error-pathname
           print-not-readable-object))
 
+;; While a compilation unit is open, this holds the three lists
+;; noteInCompilationUnit in special_forms.zig adds to.
+(defvar *%compilation-unit* nil)
+
+(define-condition %undefined-function-warning (style-warning)
+  ((name :initarg :name :reader %undefined-name))
+  (:report (lambda (condition stream)
+             (format stream "undefined function: ~S" (%undefined-name condition)))))
+
+(define-condition %undefined-variable-warning (warning)
+  ((name :initarg :name :reader %undefined-name))
+  (:report (lambda (condition stream)
+             (format stream "undefined variable: ~S" (%undefined-name condition)))))
+
+(defun %warn-about-compilation-unit (unit)
+  (destructuring-bind (called variables defined) unit
+    (dolist (name (reverse variables))
+      (warn '%undefined-variable-warning :name name))
+    (dolist (name (reverse called))
+      (unless (member name defined)
+        (warn '%undefined-function-warning :name name)))))
+
+(defun %call-with-compilation-unit (thunk override)
+  (if (and *%compilation-unit* (not override))
+      (funcall thunk)
+      (let ((*%compilation-unit* (list nil nil nil)))
+        (multiple-value-prog1 (funcall thunk)
+          (%warn-about-compilation-unit *%compilation-unit*)))))
+
+(defmacro with-compilation-unit ((&key override) &body body)
+  `(%call-with-compilation-unit (lambda () ,@body) ,override))
+
+;; Calls FN, and gives back what it returns and then whether a warning
+;; was signaled during the call and whether one that is not a style
+;; warning was.
+(defun %call-noting-warnings (fn)
+  (let ((warnings-p nil)
+        (failure-p nil))
+    (let ((result (handler-bind (((or error warning)
+                                   (lambda (condition)
+                                     (setq warnings-p t)
+                                     (unless (typep condition 'style-warning)
+                                       (setq failure-p t)))))
+                    (with-compilation-unit () (funcall fn)))))
+      (values result warnings-p failure-p))))
+
+(defun compile (name &optional definition)
+  (multiple-value-bind (fn warnings-p failure-p)
+      (%call-noting-warnings
+       (lambda ()
+         (cond ((functionp definition) (%compile-function definition name))
+               ((consp definition) (%compile-lambda definition name))
+               ((null name) (error "COMPILE needs a name or a definition."))
+               (t (%compile-function (symbol-function name) name)))))
+    (when name (setf (symbol-function name) fn))
+    (values (or name fn) warnings-p failure-p)))
+
 (in-package "COMMON-LISP-USER")

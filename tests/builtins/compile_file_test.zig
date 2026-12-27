@@ -237,6 +237,22 @@ test "eval-when corpus output matches SBCL byte for byte" {
     try testing.expectEqualStrings(corpus_expected, out);
 }
 
+test "compile and compile-file report undefined functions and variables with the counts and values SBCL gives" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const marker = try writeTemp(&tmp, "marker.lisp", "");
+    defer testing.allocator.free(marker);
+    const directory = marker[0 .. marker.len - "marker.lisp".len];
+    const define = try std.fmt.allocPrint(testing.allocator, "(defvar *compiler-warnings-directory* \"{s}\")", .{directory});
+    defer testing.allocator.free(define);
+    _ = try fx.evalStr(define);
+    fx.aw.clearRetainingCapacity();
+    _ = try fx.evalStr("(load \"tests/lisp/compiler-warnings.lisp\")");
+    try testing.expectEqualStrings(@embedFile("../lisp/compiler-warnings.expected"), fx.aw.written());
+}
+
 // --- defmacro is available at compile time ---
 
 test "compile-file evaluates defmacro at compile time and keeps it for load" {
