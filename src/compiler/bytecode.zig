@@ -251,7 +251,20 @@ pub const NativeReloc = struct {
     kind: Kind,
     operand: u64,
 
-    pub const Kind = enum(u8) { symbol = 1, cell = 2, constant = 3, _ };
+    pub const Kind = enum(u8) {
+        symbol = 1,
+        cell = 2,
+        constant = 3,
+        value_cell = 4,
+        interrupt_flag = 5,
+        _,
+
+        /// Whether the operand is a symbol, which a file saves as an
+        /// object, rather than a number.
+        pub fn namesSymbol(kind: Kind) bool {
+            return kind == .symbol or kind == .cell or kind == .value_cell;
+        }
+    };
 };
 
 /// One compiled function body: the instructions, the constants they

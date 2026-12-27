@@ -230,6 +230,35 @@ pub const Assembler = struct {
         try self.jcc(.ne, label);
     }
 
+    /// Jump when the word at `flag` is not zero.
+    pub fn branchInterrupt(self: *Assembler, flag: Ref, label: u32) !void {
+        try self.movRef(.r10, flag);
+        try self.code.aluStoreImm(.cmp, .{ .base = .r10 }, 0);
+        try self.jcc(.ne, label);
+    }
+
+    pub fn branchNotTag(self: *Assembler, a: u8, tag: u3, label: u32) !void {
+        try self.code.mov(.r10, phys(a));
+        try self.code.aluImm(.@"and", .r10, 7);
+        try self.code.aluImm(.cmp, .r10, tag);
+        try self.jcc(.ne, label);
+    }
+
+    pub fn branchEqImm(self: *Assembler, a: u8, bits: u12, label: u32) !void {
+        try self.code.aluImm(.cmp, phys(a), bits);
+        try self.jcc(.e, label);
+    }
+
+    /// Load the word `disp` bytes from the address in `base`.
+    pub fn loadField(self: *Assembler, dst: u8, base: u8, disp: i9) !void {
+        try self.code.load(phys(dst), .{ .base = phys(base), .disp = disp });
+    }
+
+    pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {
+        try self.movRef(.r11, address);
+        try self.code.store(.{ .base = .r11 }, phys(src));
+    }
+
     pub fn setCmp(self: *Assembler, dst: u8, c: native.Cond, a: u8, b: u8) !void {
         try self.code.alu(.cmp, phys(a), phys(b));
         try self.code.mov(phys(dst), nil);

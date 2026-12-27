@@ -4,26 +4,32 @@
 
 const std = @import("std");
 
-var requested: std.atomic.Value(bool) = .init(false);
+/// A whole machine word, so machine code can test it with one load.
+var requested: std.atomic.Value(usize) = .init(0);
+
+/// The address of the word that is nonzero while an interrupt waits.
+pub fn flagAddress() usize {
+    return @intFromPtr(&requested.raw);
+}
 
 /// Ask the running form to stop and enter the debugger.
 pub fn request() void {
-    requested.store(true, .release);
+    requested.store(1, .release);
 }
 
 /// Whether an interrupt is waiting to be taken.
 pub fn pending() bool {
-    return requested.load(.monotonic);
+    return requested.load(.monotonic) != 0;
 }
 
 /// Take a waiting interrupt. False when there is none.
 pub fn take() bool {
-    return requested.swap(false, .acquire);
+    return requested.swap(0, .acquire) != 0;
 }
 
 /// Drop a waiting interrupt.
 pub fn discard() void {
-    requested.store(false, .release);
+    requested.store(0, .release);
 }
 
 fn onInterruptSignal(_: std.posix.SIG) callconv(.c) void {

@@ -67,7 +67,7 @@ fn expectMachineCodeFor(arch: std.Target.Cpu.Arch) !void {
     var made: std.StringHashMapUnmanaged(usize) = .empty;
     defer made.deinit(testing.allocator);
     try corpusMachineCode(fx, arch, &made);
-    try testing.expectEqual(@as(u32, 51), made.count());
+    try testing.expectEqual(@as(u32, 65), made.count());
     try testing.expect(made.get("NATIVE-BOUNDED-ARITHMETIC").? < made.get("NATIVE-FIXNUM-ARITHMETIC").?);
     var it = made.iterator();
     while (it.next()) |entry| {
@@ -99,16 +99,18 @@ test "the native backend makes no code for a target it has no assembler for" {
 const native = zisp.compiler.native;
 const Reloc = native.Reloc;
 
-test "relocating machine code puts a symbol, its function cell and a constant slot's address in the words named" {
+test "relocating machine code puts a symbol, its function cell, its value cell, a constant slot's address and the interrupt flag's address in the words named" {
     const fx = try Fixture.init(testing.allocator);
     defer fx.deinit(testing.allocator);
     const sym = try fx.interner.intern("RELOCATED");
     const constants = [_]Value{ value.NIL, value.T };
-    var bytes: [24]u8 = @splat(0);
+    var bytes: [40]u8 = @splat(0);
     const relocs = [_]Reloc{
         .{ .at = 0, .kind = .symbol, .operand = sym.raw },
         .{ .at = 8, .kind = .cell, .operand = sym.raw },
         .{ .at = 16, .kind = .constant, .operand = 1 },
+        .{ .at = 24, .kind = .value_cell, .operand = sym.raw },
+        .{ .at = 32, .kind = .interrupt_flag, .operand = 0 },
     };
 
     try native.relocate(&bytes, &relocs, &constants);
@@ -116,6 +118,8 @@ test "relocating machine code puts a symbol, its function cell and a constant sl
     try testing.expectEqual(sym.raw, std.mem.readInt(u64, bytes[0..8], .little));
     try testing.expectEqual(@as(u64, @intFromPtr(&symbol_mod.symbol(sym).function_cell)), std.mem.readInt(u64, bytes[8..16], .little));
     try testing.expectEqual(@as(u64, @intFromPtr(&constants[1])), std.mem.readInt(u64, bytes[16..24], .little));
+    try testing.expectEqual(@as(u64, @intFromPtr(&symbol_mod.symbol(sym).value_cell)), std.mem.readInt(u64, bytes[24..32], .little));
+    try testing.expectEqual(@as(u64, zisp.interrupt.flagAddress()), std.mem.readInt(u64, bytes[32..40], .little));
 }
 
 test "relocating machine code refuses a word past its end, a constant it lacks, a cell of no symbol and a kind it does not know" {
@@ -136,4 +140,62 @@ test "machine code saved under another key, or with a relocation it cannot make,
     try testing.expectEqual(@as(?usize, null), try native.loadSaved(testing.allocator, native.saved_key ^ 2, &bytes, &.{}, &constants));
     const broken = [_]Reloc{.{ .at = 0, .kind = .constant, .operand = 1 }};
     try testing.expectEqual(@as(?usize, null), try native.loadSaved(testing.allocator, native.saved_key, &bytes, &broken, &constants));
+}
+
+/// `sum-below` from its golden source, as `(lambda params declaration
+/// (block name . body))`, the function a `defun` of it makes.
+fn sumBelowLambda(fx: *Fixture) !struct { params: Value, body: Value } {
+    var tk = zisp.reader.Source.init(@embedFile("../disassemble-golden/sum-below.lisp"));
+    var rd = zisp.reader.Reader.init(&tk, &fx.heap, &fx.interner);
+    const defun = (try rd.read()).?;
+    const name = heap_mod.car(heap_mod.cdr(defun));
+    const params = heap_mod.car(heap_mod.cdr(heap_mod.cdr(defun)));
+    const forms = heap_mod.cdr(heap_mod.cdr(heap_mod.cdr(defun)));
+    const block = try fx.heap.allocCons(try fx.interner.intern("BLOCK"), try fx.heap.allocCons(name, heap_mod.cdr(forms)));
+    return .{ .params = params, .body = try fx.heap.list(&.{ heap_mod.car(forms), block }) };
+}
+
+/// Each instruction of `bytes` on `arch` with its offset, and on aarch64
+/// the literal pool after the code as words.
+fn writeListing(w: *std.Io.Writer, arch: std.Target.Cpu.Arch, bytes: []const u8) !void {
+    var at: usize = 0;
+    if (arch == .aarch64) {
+        var pool_start = bytes.len;
+        while (at < pool_start) : (at += 4) {
+            const word = std.mem.readInt(u32, bytes[at..][0..4], .little);
+            try w.print("{d:>5}  ", .{at});
+            try zisp.compiler.decode_aarch64.write(w, word);
+            try w.writeByte('\n');
+            if (zisp.compiler.decode_aarch64.literalOffset(word)) |offset| {
+                pool_start = @min(pool_start, @as(usize, @intCast(@as(isize, @intCast(at)) + offset)));
+            }
+        }
+        while (at < bytes.len) : (at += 8) try w.print("{d:>5}  .quad 0x{x}\n", .{ at, std.mem.readInt(u64, bytes[at..][0..8], .little) });
+        return;
+    }
+    while (at < bytes.len) {
+        try w.print("{d:>5}  ", .{at});
+        at += try zisp.compiler.decode_x86_64.write(w, bytes[at..]);
+        try w.writeByte('\n');
+    }
+}
+
+fn expectSumBelowListing(arch: std.Target.Cpu.Arch, expected: []const u8) !void {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    const lambda = try sumBelowLambda(fx);
+    const bytes = (try zisp.compiler.machineCode(&fx.ev, arch, lambda.params, lambda.body, testing.allocator)).?;
+    defer testing.allocator.free(bytes);
+    var listing: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer listing.deinit();
+    try writeListing(&listing.writer, arch, bytes);
+    try testing.expectEqualStrings(expected, listing.written());
+}
+
+test "the aarch64 code for sum-below is the listing its golden file holds" {
+    try expectSumBelowListing(.aarch64, @embedFile("../disassemble-golden/sum-below.aarch64"));
+}
+
+test "the x86_64 code for sum-below is the listing its golden file holds" {
+    try expectSumBelowListing(.x86_64, @embedFile("../disassemble-golden/sum-below.x86_64"));
 }

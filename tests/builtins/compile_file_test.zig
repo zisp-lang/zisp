@@ -740,6 +740,9 @@ const native_source =
     \\(defun native-descend (n)
     \\  (1+ (native-bottom (1- n))))
     \\(defun native-add (x y) (+ x y))
+    \\(defvar *native-count* 0)
+    \\(defun native-count-to (n)
+    \\  (do () ((>= *native-count* n) *native-count*) (setq *native-count* (1+ *native-count*))))
 ;
 
 test "a fasl holding machine code loads it and runs it" {
@@ -751,7 +754,8 @@ test "a fasl holding machine code loads it and runs it" {
 
     try testing.expect((try loadElsewhere(&tmp, bytes,
         \\(and (cl::%native-function-p #'native-tak) (eql (native-tak 18 12 6) 7)
-        \\     (cl::%native-function-p #'native-add) (eql (native-add 2 3) 5))
+        \\     (cl::%native-function-p #'native-add) (eql (native-add 2 3) 5)
+        \\     (cl::%native-function-p #'native-count-to) (eql (native-count-to 4) 4))
     )).equalsRaw(value.T));
 }
 
@@ -992,6 +996,19 @@ test "disassemble notes the constant a word of machine code holds" {
     fx.aw.clearRetainingCapacity();
     _ = try fx.evalStr("(disassemble 'shelf-label)");
     try testing.expect(std.mem.indexOf(u8, fx.aw.written(), "  ; constant 1\n") != null);
+}
+
+test "disassemble notes the global variable and the interrupt flag words of machine code hold" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defvar *shelf-count* 0)");
+    _ = try fx.evalStr("(defun fill-shelf (n) (do () ((>= *shelf-count* n)) (setq *shelf-count* (1+ *shelf-count*))))");
+    _ = try fx.evalStr("(let ((ext:*native-code* t)) (compile 'fill-shelf))");
+    fx.aw.clearRetainingCapacity();
+    _ = try fx.evalStr("(disassemble 'fill-shelf)");
+    try testing.expect(std.mem.indexOf(u8, fx.aw.written(), "  ; variable *SHELF-COUNT*") != null);
+    try testing.expect(std.mem.indexOf(u8, fx.aw.written(), "  ; interrupt flag") != null);
 }
 
 test "ext:*native-code* starts true where the host runs machine code, unless the build turns it off" {

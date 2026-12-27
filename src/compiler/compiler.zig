@@ -127,7 +127,8 @@ fn compilingToNativeCode(ev: *Evaluator) bool {
 
 /// The machine code for `(lambda params . body)` on `arch`, in the null
 /// lexical environment, allocated with `allocator`, or null when the
-/// native backend does not handle it.
+/// native backend does not handle it. The words a loader patches are
+/// zero, as a fasl saves them.
 pub fn machineCode(ev: *Evaluator, arch: std.Target.Cpu.Arch, params: Value, body: Value, allocator: std.mem.Allocator) Error!?[]u8 {
     var arena = std.heap.ArenaAllocator.init(ev.allocator);
     defer arena.deinit();
@@ -145,7 +146,9 @@ pub fn machineCode(ev: *Evaluator, arch: std.Target.Cpu.Arch, params: Value, bod
     const f = try ir_build.build(ev, arena.allocator(), l, &converter.types);
     const code = try emit.compileFunction(ev, arena.allocator(), f);
     const made = try native.machineCode(arch, arena.allocator(), f, code) orelse return null;
-    return try allocator.dupe(u8, made.bytes);
+    const bytes = try allocator.dupe(u8, made.bytes);
+    for (made.relocs) |reloc| @memset(bytes[reloc.at..][0..8], 0);
+    return bytes;
 }
 
 /// Write the IR of `(lambda params . body)`, in the null lexical

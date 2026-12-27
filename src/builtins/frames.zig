@@ -80,6 +80,7 @@ fn keepCallerFrameFn(p: *anyopaque, args: []const Value) Error!Value {
 fn frameAt(ev: *Evaluator, index: Value) Error!CallFrame {
     if (!index.isFixnum() or index.toFixnum() < 0) return Error.TypeError;
     const from_innermost: usize = @intCast(index.toFixnum());
+    try ev.materializeNativeFrames();
     const count = ev.call_frames.items.len;
     if (from_innermost >= count) return Error.TypeError;
     return ev.call_frames.items[count - 1 - from_innermost];
@@ -88,6 +89,7 @@ fn frameAt(ev: *Evaluator, index: Value) Error!CallFrame {
 fn frameCountFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 0) return Error.WrongArgCount;
+    try ev.materializeNativeFrames();
     return Value.fromFixnum(@intCast(ev.call_frames.items.len));
 }
 

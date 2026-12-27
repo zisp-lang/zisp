@@ -1,0 +1,85 @@
+    0  stp x29, x30, [sp, #-16]!
+    4  add x29, sp, #0
+    8  add x16, sp, #0
+   12  ldr x17, [x19, #8]
+   16  cmp x16, x17
+   20  b.lo .+292
+   24  add x16, x20, #48
+   28  ldr x17, [x19]
+   32  cmp x16, x17
+   36  b.hi .+276
+   40  str x21, [x20, #8]
+   44  str x21, [x20, #16]
+   48  str x21, [x20, #24]
+   52  movz x2, #0x0
+   56  movz x3, #0x0
+   60  mov x17, x2
+   64  mov x2, x3
+   68  mov x3, x17
+   72  ldr x15, .+264
+   76  ldr x15, [x15]
+   80  cbnz x15, .+60
+   84  ldr x17, [x20]
+   88  cmp x2, x17
+   92  b.lt .+20
+   96  mov x0, x3
+  100  movz x1, #0x0
+  104  ldp x29, x30, [sp], #16
+  108  ret
+  112  adds x15, x3, x2
+  116  b.vs .+80
+  120  mov x3, x15
+  124  adds x15, x2, #8
+  128  b.vs .+128
+  132  mov x2, x15
+  136  b .-64
+  140  str x2, [x20, #8]
+  144  str x3, [x20, #24]
+  148  str x29, [x19, #96]
+  152  str x20, [x19, #104]
+  156  mov x0, x19
+  160  movz x1, #0x10
+  164  add x2, x20, #32
+  168  movz x3, #0x0
+  172  ldr x16, [x19, #40]
+  176  blr x16
+  180  cbnz x1, .+144
+  184  ldr x2, [x20, #8]
+  188  ldr x3, [x20, #24]
+  192  b .-108
+  196  str x3, [x20, #32]
+  200  str x2, [x20, #40]
+  204  str x2, [x20, #8]
+  208  str x29, [x19, #96]
+  212  str x20, [x19, #104]
+  216  mov x0, x19
+  220  movz x1, #0x0
+  224  add x2, x20, #32
+  228  movz x3, #0x2
+  232  ldr x16, [x19, #40]
+  236  blr x16
+  240  cbnz x1, .+84
+  244  mov x3, x0
+  248  ldr x2, [x20, #8]
+  252  b .-128
+  256  str x2, [x20, #32]
+  260  str x3, [x20, #16]
+  264  str x29, [x19, #96]
+  268  str x20, [x19, #104]
+  272  mov x0, x19
+  276  movz x1, #0x7
+  280  add x2, x20, #32
+  284  movz x3, #0x1
+  288  ldr x16, [x19, #40]
+  292  blr x16
+  296  cbnz x1, .+28
+  300  mov x2, x0
+  304  ldr x3, [x20, #16]
+  308  b .-172
+  312  movz x16, #0xac
+  316  str x16, [x19, #16]
+  320  movz x1, #0x2
+  324  ldp x29, x30, [sp], #16
+  328  ret
+  332  brk #0
+  336  .quad 0x0

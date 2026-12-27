@@ -170,6 +170,7 @@ pub const VM = struct {
         @memset(self.stack[base + positional .. locals_end], value.NIL);
         self.sp = locals_end + extra;
 
+        try ev.materializeNativeFrames();
         const call_frame = ev.call_frames.items.len;
         try ev.call_frames.append(ev.allocator, .{
             .function = fn_v,
@@ -371,6 +372,18 @@ pub const VM = struct {
         return ev.callFunction(callee, args);
     }
 
+    /// Signal a type error unless `v` is of the type `spec`.
+    fn checkType(self: *VM, ev: *Evaluator, v: Value, spec: Value) Error!void {
+        if (spec.equalsRaw(self.fixnum_symbol) and v.isFixnum()) return;
+        if (spec.equalsRaw(self.single_float_symbol) and v.isSingleFloat()) return;
+        if (v.isFixnum() and self.inFixnumRange(spec, v.toFixnum())) return;
+        const typep = symbol_mod.symbol(self.typep_symbol).function_cell;
+        if (!(try ev.callFunction(typep, &.{ v, spec })).equalsRaw(value.NIL)) return;
+        ev.error_datum = v;
+        ev.error_expected = spec;
+        return Error.TypeError;
+    }
+
     fn wrongCount(ev: *Evaluator, fn_v: Value, code: *const bytecode.Code, args: []const Value) Error {
         return ev.noteCallFailure(Error.WrongArgCount, fn_v, args, .{
             .required = code.required,
@@ -417,11 +430,26 @@ pub const VM = struct {
         return .{ vm, @ptrCast(@alignCast(context.ev)) };
     }
 
+    /// Have a runtime call native code is making list the native calls
+    /// below it among the calls in progress once something reads them or
+    /// pushes another, and drop them when it returns.
+    fn beginNativeCall(context: *native.Context, vm: *VM, ev: *Evaluator) usize {
+        ev.native_pending = .{ .context = context, .chain_mark = vm.chain_mark };
+        return ev.call_frames.items.len;
+    }
+
+    fn endNativeCall(ev: *Evaluator, mark: usize) void {
+        ev.native_pending = null;
+        ev.popCallFrames(mark);
+    }
+
     /// List the native calls between the frame the VM entered native code
-    /// with and the one making a runtime call among the calls in
-    /// progress, and return how many were in progress before them.
-    fn nativeCallFrames(context: *native.Context, vm: *VM, ev: *Evaluator) Error!usize {
-        const mark = ev.call_frames.items.len;
+    /// with and the one making the pending runtime call among the calls
+    /// in progress.
+    pub fn materializeNativeFrames(ev: *Evaluator) Error!void {
+        const pending = ev.native_pending orelse return;
+        ev.native_pending = null;
+        const context: *native.Context = @ptrCast(@alignCast(pending.context));
         var found: std.ArrayListUnmanaged(eval_mod.CallFrame) = .empty;
         defer found.deinit(ev.allocator);
         var fp = context.fp;
@@ -436,7 +464,7 @@ pub const VM = struct {
                 .function = fn_v,
                 .args = slots[0..@intCast(function.asFunction(fn_v).native_arity)],
                 .form = .{ .raw = 0 },
-                .chain_mark = vm.chain_mark,
+                .chain_mark = pending.chain_mark,
                 .position = if (site.line == 0) null else .{ .file = caller.native_file.?, .line = site.line, .column = site.column },
             });
             frame_address -= site.frame * @sizeOf(Value);
@@ -448,7 +476,6 @@ pub const VM = struct {
             index -= 1;
             ev.call_frames.appendAssumeCapacity(found.items[index]);
         }
-        return mark;
     }
 
     fn machineWord(fp: usize, offset: isize) usize {
@@ -467,17 +494,45 @@ pub const VM = struct {
     fn nativeFallback(context: *native.Context, which: u64, args: [*]Value, count_word: u64) callconv(.c) native.Result {
         const count: usize = @intCast(count_word);
         const vm, const ev = nativeMachine(context, args + count);
-        const mark = nativeCallFrames(context, vm, ev) catch |err| return nativeFailed(context, err);
-        defer ev.popCallFrames(mark);
-        const result = vm.fallback(ev, @fromBackingInt(@intCast(which)), args[0..count]) catch |err| return nativeFailed(context, err);
+        const mark = beginNativeCall(context, vm, ev);
+        defer endNativeCall(ev, mark);
+        const result = vm.nativeSlowPath(ev, @fromBackingInt(@intCast(which)), args[0..count]) catch |err| return nativeFailed(context, err);
         return .{ .value = result.raw, .status = native.Status.one };
+    }
+
+    /// What a native slow path computes: a standard function's value,
+    /// a new cons, a checked value, or a global's value or function
+    /// found unbound inline.
+    fn nativeSlowPath(vm: *VM, ev: *Evaluator, which: Fallback, args: []const Value) Error!Value {
+        return switch (which) {
+            .cons => ev.heap.allocCons(args[0], args[1]),
+            .check_type => {
+                try vm.checkType(ev, args[0], args[1]);
+                return args[0];
+            },
+            .symbol_value => {
+                const v = symbol_mod.symbol(args[0]).value_cell;
+                if (v.equalsRaw(value.SPECIAL_UNBOUND)) return ev.recoverUnboundVariable(args[0]);
+                return v;
+            },
+            .interrupt => {
+                try ev.takeInterrupt();
+                return value.NIL;
+            },
+            .symbol_function => {
+                const f = symbol_mod.symbol(args[0]).function_cell;
+                if (f.equalsRaw(value.SPECIAL_UNBOUND)) return ev.unbound(args[0], Error.UnboundFunction);
+                return f;
+            },
+            else => vm.fallback(ev, which, args),
+        };
     }
 
     fn nativeCall(context: *native.Context, sym_raw: u64, args: [*]Value, count_word: u64, multiple: u64) callconv(.c) native.Result {
         const count: usize = @intCast(count_word);
         const vm, const ev = nativeMachine(context, args + count);
-        const mark = nativeCallFrames(context, vm, ev) catch |err| return nativeFailed(context, err);
-        defer ev.popCallFrames(mark);
+        const mark = beginNativeCall(context, vm, ev);
+        defer endNativeCall(ev, mark);
         const sym: Value = .{ .raw = sym_raw };
         const callee = symbol_mod.symbol(sym).function_cell;
         if (callee.equalsRaw(value.SPECIAL_UNBOUND)) return nativeFailed(context, ev.unbound(sym, Error.UnboundFunction));
@@ -1801,16 +1856,8 @@ pub const VM = struct {
     /// Signal `type-error` unless the value on top of the stack is of the
     /// type in constant A. The value stays where it is.
     inline fn opCheckType(run: *Run, w: u32) Error!Flow {
-        const spec = run.r.consts[w >> 8];
-        const v = run.stack[run.sp - 1];
-        if (spec.equalsRaw(run.vm.fixnum_symbol) and v.isFixnum()) return .next;
-        if (spec.equalsRaw(run.vm.single_float_symbol) and v.isSingleFloat()) return .next;
-        if (v.isFixnum() and run.vm.inFixnumRange(spec, v.toFixnum())) return .next;
-        const typep = symbol_mod.symbol(run.vm.typep_symbol).function_cell;
-        if (!(try run.ev.callFunction(typep, &.{ v, spec })).equalsRaw(value.NIL)) return .next;
-        run.ev.error_datum = v;
-        run.ev.error_expected = spec;
-        return Error.TypeError;
+        try run.vm.checkType(run.ev, run.stack[run.sp - 1], run.r.consts[w >> 8]);
+        return .next;
     }
 
     inline fn opInterpret(run: *Run, w: u32) Error!Flow {

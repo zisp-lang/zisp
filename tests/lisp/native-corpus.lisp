@@ -204,7 +204,8 @@
 ;; a tail call to native code replaces the caller's frame
 (native-corpus-define 'native-tail-b '(lambda (x) (native-corpus-pair (native-corpus-names) x)))
 (native-corpus-define 'native-tail-a '(lambda (x) (native-tail-b x)))
-(equal (car (native-tail-a 1)) '("NATIVE-CORPUS-NAMES" "NATIVE-TAIL-B" "NATIVE-TAIL-A"))
+(equal (funcall (let ((ext:*native-code* nil)) (compile nil '(lambda () (car (native-tail-a 1))))))
+       '("NATIVE-CORPUS-NAMES" "NATIVE-TAIL-B" "NATIVE-TAIL-A"))
 (native-corpus-define 'native-count '(lambda (n acc) (if (= n 0) acc (native-count (1- n) (1+ acc)))))
 (eql (native-count 1000000 0) 1000000)
 (native-corpus-define 'native-even '(lambda (n) (if (= n 0) t (native-odd (1- n)))))
@@ -219,6 +220,53 @@
 (eql (native-deep 1000) 1000)
 (eq (handler-case (native-deep 100000000) (storage-condition () :exhausted)) :exhausted)
 
+;; lists
+(native-corpus-define 'native-first-rest '(lambda (x) (cons (car x) (cdr x))))
+(equal (native-first-rest '(1 2 3)) '(1 2 3))
+(equal (native-first-rest nil) '(nil))
+(eq (handler-case (native-first-rest 5) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-sum-list
+                      '(lambda (l n) (if (eq l nil) n (native-sum-list (cdr l) (+ n (car l))))))
+(eql (native-sum-list '(1 2 3 4) 0) 10)
+(native-corpus-define 'native-build '(lambda (n acc) (if (= n 0) acc (native-build (1- n) (cons n acc)))))
+(equal (native-build 5 nil) '(1 2 3 4 5))
+(eql (length (native-build 100000 nil)) 100000)
+(native-corpus-define 'native-held-across-cons
+                      '(lambda (x y) (let ((a (cons x x))) (cons (cons y y) a))))
+(equal (native-held-across-cons 1 2) '((2 . 2) 1 . 1))
+
+;; type checks
+(native-corpus-define 'native-check-fixnum '(lambda (x) (declare (fixnum x)) (1+ x)))
+(eql (native-check-fixnum 41) 42)
+(eq (handler-case (native-check-fixnum 'a) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-check-single-float '(lambda (x) (declare (single-float x)) x))
+(eql (native-check-single-float 1.5) 1.5)
+(eq (handler-case (native-check-single-float 1) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-check-cons '(lambda (x) (declare (type cons x)) (car x)))
+(eql (native-check-cons '(4)) 4)
+(eq (handler-case (native-check-cons nil) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-check-list '(lambda (x) (declare (type list x)) x))
+(equal (list (native-check-list nil) (native-check-list '(2))) '(nil (2)))
+(eq (handler-case (native-check-list 3) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-check-range '(lambda (x) (declare (type (integer 0 10) x)) x))
+(eql (native-check-range 5) 5)
+(eq (handler-case (native-check-range 11) (type-error () :type-error)) :type-error)
+(native-corpus-define 'native-check-string '(lambda (x) (declare (type string x)) x))
+(equal (native-check-string "text") "text")
+(eq (handler-case (native-check-string 'text) (type-error () :type-error)) :type-error)
+
+;; global variables and functions
+(progn (defvar *native-corpus-count* 0) (defvar *native-corpus-unset*) t)
+(native-corpus-define 'native-bump '(lambda () (setq *native-corpus-count* (1+ *native-corpus-count*))))
+(progn (native-bump) (native-bump) (eql *native-corpus-count* 2))
+(native-corpus-define 'native-read-unset '(lambda () *native-corpus-unset*))
+(eq (handler-case (native-read-unset) (unbound-variable () :unbound)) :unbound)
+(eql (let ((*native-corpus-unset* 5)) (native-read-unset)) 5)
+(native-corpus-define 'native-function-of '(lambda () #'native-corpus-pair))
+(eq (native-function-of) #'native-corpus-pair)
+(native-corpus-define 'native-missing-function '(lambda () #'native-corpus-missing-function))
+(eq (handler-case (native-missing-function) (undefined-function () :undefined)) :undefined)
+
 ;; a form the backend does not handle keeps the function bytecode
-(not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (car x))))
-(eql (native-corpus-bytecode '(3)) 3)
+(not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (catch 'native-tag x))))
+(eql (native-corpus-bytecode 3) 3)

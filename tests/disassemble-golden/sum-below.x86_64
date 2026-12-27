@@ -1,0 +1,84 @@
+    0  push rbp
+    1  mov rbp, rsp
+    4  cmp rsp, qword ptr [rbx + 8]
+    8  jb .+317
+   14  lea rax, [r12 + 48]
+   19  cmp rax, qword ptr [rbx]
+   22  ja .+303
+   28  mov qword ptr [r12 + 8], r13
+   33  mov qword ptr [r12 + 16], r13
+   38  mov qword ptr [r12 + 24], r13
+   43  xor ecx, ecx
+   45  xor edx, edx
+   47  mov r11, rcx
+   50  mov rcx, rdx
+   53  mov rdx, r11
+   56  movabs r10, 0x0
+   66  cmp qword ptr [r10], 0
+   70  jne .+62
+   76  mov r11, qword ptr [r12]
+   80  cmp rcx, r11
+   83  jl .+13
+   89  mov rax, rdx
+   92  xor edx, edx
+   94  pop rbp
+   95  ret
+   96  mov r10, rdx
+   99  add r10, rcx
+  102  jo .+93
+  108  mov rdx, r10
+  111  mov r10, rcx
+  114  add r10, 8
+  118  jo .+143
+  124  mov rcx, r10
+  127  jmp .-71
+  132  mov qword ptr [r12 + 8], rcx
+  137  mov qword ptr [r12 + 24], rdx
+  142  mov qword ptr [rbx + 96], rbp
+  146  mov qword ptr [rbx + 104], r12
+  150  mov rdi, rbx
+  153  mov esi, 16
+  158  lea rdx, [r12 + 32]
+  163  xor ecx, ecx
+  165  mov rax, qword ptr [rbx + 40]
+  169  call rax
+  171  test rdx, rdx
+  174  jne .+164
+  180  mov rcx, qword ptr [r12 + 8]
+  185  mov rdx, qword ptr [r12 + 24]
+  190  jmp .-114
+  195  mov qword ptr [r12 + 32], rdx
+  200  mov qword ptr [r12 + 40], rcx
+  205  mov qword ptr [r12 + 8], rcx
+  210  mov qword ptr [rbx + 96], rbp
+  214  mov qword ptr [rbx + 104], r12
+  218  mov rdi, rbx
+  221  xor esi, esi
+  223  lea rdx, [r12 + 32]
+  228  mov ecx, 2
+  233  mov rax, qword ptr [rbx + 40]
+  237  call rax
+  239  test rdx, rdx
+  242  jne .+96
+  248  mov rdx, rax
+  251  mov rcx, qword ptr [r12 + 8]
+  256  jmp .-145
+  261  mov qword ptr [r12 + 32], rcx
+  266  mov qword ptr [r12 + 16], rdx
+  271  mov qword ptr [rbx + 96], rbp
+  275  mov qword ptr [rbx + 104], r12
+  279  mov rdi, rbx
+  282  mov esi, 7
+  287  lea rdx, [r12 + 32]
+  292  mov ecx, 1
+  297  mov rax, qword ptr [rbx + 40]
+  301  call rax
+  303  test rdx, rdx
+  306  jne .+32
+  312  mov rcx, rax
+  315  mov rdx, qword ptr [r12 + 16]
+  320  jmp .-193
+  325  mov qword ptr [rbx + 16], 172
+  333  mov edx, 2
+  338  pop rbp
+  339  ret

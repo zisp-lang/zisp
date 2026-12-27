@@ -498,7 +498,7 @@ const Writer = struct {
         for (code.native_relocs) |reloc| {
             try self.int(u32, reloc.at);
             try self.int(u32, @backingInt(reloc.kind));
-            if (reloc.kind == .constant) try self.int(u64, reloc.operand) else try self.ref(.{ .raw = reloc.operand });
+            if (reloc.kind.namesSymbol()) try self.ref(.{ .raw = reloc.operand }) else try self.int(u64, reloc.operand);
         }
         for (code.native_sites) |site| {
             for ([_]u32{ site.offset, site.line, site.column, site.frame }) |n| try self.int(u32, n);
@@ -1346,7 +1346,7 @@ fn fillCode(l: *Loader, held: anytype, code_refs: []const CodeRefs) Error!void {
 
 fn loadNative(l: *Loader, held: anytype, code: *Code, saved: SavedNative) Error!void {
     for (saved.relocs) |*reloc| {
-        if (reloc.kind == .constant) continue;
+        if (!reloc.kind.namesSymbol()) continue;
         const operand = try l.resolve(held, reloc.operand);
         reloc.operand = operand.raw;
     }

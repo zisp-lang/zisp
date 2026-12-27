@@ -203,6 +203,10 @@ const native_session =
     \\      z
     \\      (image-native-tak (image-native-tak (1- x) y z) (image-native-tak (1- y) z x) (image-native-tak (1- z) x y))))
     \\(let ((ext:*native-code* t)) (compile 'image-native-tak))
+    \\(defvar *image-native-count* 0)
+    \\(defun image-native-count-to (n)
+    \\  (do () ((>= *image-native-count* n) *image-native-count*) (setq *image-native-count* (1+ *image-native-count*))))
+    \\(let ((ext:*native-code* t)) (compile 'image-native-count-to))
 ;
 
 const native_file_source =
@@ -235,7 +239,8 @@ test "an image holding machine code runs it" {
     const fx = try Fixture.init(testing.allocator, path);
     defer fx.deinit(testing.allocator);
     try testing.expect((try fx.evalStr(
-        \\(and (cl::%native-function-p #'image-native-tak) (eql (image-native-tak 18 12 6) 7))
+        \\(and (cl::%native-function-p #'image-native-tak) (eql (image-native-tak 18 12 6) 7)
+        \\     (cl::%native-function-p #'image-native-count-to) (eql (image-native-count-to 4) 4))
     )).equalsRaw(value.T));
 }
 

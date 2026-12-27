@@ -266,7 +266,7 @@ pub const Writer = struct {
         for (code.native_relocs) |reloc| {
             try self.int(u32, reloc.at);
             try self.int(u32, @backingInt(reloc.kind));
-            try self.int(u32, if (reloc.kind == .constant) @intCast(reloc.operand) else self.indexOf(.{ .raw = reloc.operand }));
+            try self.int(u32, if (reloc.kind.namesSymbol()) self.indexOf(.{ .raw = reloc.operand }) else @intCast(reloc.operand));
         }
         for (code.native_sites) |site| {
             for ([_]u32{ site.offset, site.line, site.column, site.frame }) |n| try self.int(u32, n);
@@ -390,7 +390,7 @@ pub const Writer = struct {
                 }
                 if (code.native_file) |file| _ = try self.nameIndex(file);
                 for (code.native_relocs) |reloc| {
-                    if (reloc.kind != .constant) _ = try self.objectIndex(.{ .raw = reloc.operand });
+                    if (reloc.kind.namesSymbol()) _ = try self.objectIndex(.{ .raw = reloc.operand });
                 }
                 try self.drainPending();
             }
@@ -576,7 +576,7 @@ fn objectAt(objects: []const Value, i: u32) Error!Value {
 
 fn loadNative(ev: *Evaluator, code: *Code, saved: PendingNative, objects: []const Value, scratch: std.mem.Allocator) Error!void {
     for (saved.relocs) |*reloc| {
-        if (reloc.kind == .constant) continue;
+        if (!reloc.kind.namesSymbol()) continue;
         const operand = try objectAt(objects, @intCast(reloc.operand));
         reloc.operand = operand.raw;
     }

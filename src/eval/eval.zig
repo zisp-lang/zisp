@@ -95,6 +95,11 @@ pub const Stepper = struct {
     entries: std.ArrayList(Entry) = .empty,
 };
 
+/// A runtime call from native code whose native callers are not yet
+/// listed among the calls in progress: its context, as native code
+/// keeps it, and the chain mark they get.
+pub const PendingNativeFrames = struct { context: *anyopaque, chain_mark: usize };
+
 /// How many of the calls one frame's tail calls replaced are kept.
 pub const KEPT_TAIL_CALLERS = 8;
 pub const GoTarget = struct { id: u64, pos: Value };
@@ -167,6 +172,7 @@ pub const Evaluator = struct {
     // The closure calls in progress, which the debugger and `backtrace`
     // read.
     call_frames: std.ArrayList(CallFrame) = .empty,
+    native_pending: ?PendingNativeFrames = null,
     tail_callers: std.ArrayList(TailCaller) = .empty,
     tail_arguments: std.ArrayList(Value) = .empty,
     // The form whose function is about to be applied, which the frame
@@ -1133,6 +1139,7 @@ pub const Evaluator = struct {
     fn stepCall(self: *Evaluator, fn_v: Value, form: Value) Error!Value {
         const stepper = &self.stepper;
         const level = stepper.entries.items.len + 1;
+        try self.materializeNativeFrames();
         try stepper.entries.append(self.allocator, .{ .frames = self.call_frames.items.len, .shown = false });
         defer stepper.entries.shrinkRetainingCapacity(level - 1);
         var held = self.heap.stack.open();
@@ -1382,6 +1389,7 @@ pub const Evaluator = struct {
         const chain_mark = try self.env.saveChains();
         defer self.env.restoreChains(chain_mark);
 
+        try self.materializeNativeFrames();
         const frame_index = self.call_frames.items.len;
         try self.call_frames.append(self.allocator, .{
             .function = fn0,
@@ -1533,6 +1541,13 @@ pub const Evaluator = struct {
 
     /// Drop the calls in progress from `len` on, with the calls their
     /// tail calls replaced.
+    /// List the native callers of a pending runtime call from native
+    /// code among the calls in progress, before anything reads them or
+    /// pushes a call above them.
+    pub fn materializeNativeFrames(self: *Evaluator) Error!void {
+        if (self.native_pending != null) try vm_mod.VM.materializeNativeFrames(self);
+    }
+
     pub fn popCallFrames(self: *Evaluator, len: usize) void {
         self.call_frames.shrinkRetainingCapacity(len);
         var kept = self.tail_callers.items.len;
@@ -1545,6 +1560,7 @@ pub const Evaluator = struct {
     /// Record the innermost call before a tail call replaces it, keeping
     /// the newest `KEPT_TAIL_CALLERS` for its frame.
     pub fn keepTailCaller(self: *Evaluator) Error!void {
+        try self.materializeNativeFrames();
         const index = self.call_frames.items.len - 1;
         const frame = self.call_frames.items[index];
         const callers = &self.tail_callers;

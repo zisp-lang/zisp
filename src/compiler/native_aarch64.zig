@@ -260,6 +260,34 @@ pub const Assembler = struct {
         try self.branchTo(label, .{ .b_cond = .ne });
     }
 
+    /// Branch when the word at `flag` is not zero.
+    pub fn branchInterrupt(self: *Assembler, flag: Ref, label: u32) !void {
+        try self.loadLiteral(.x15, flag);
+        try self.emit(a.ldr(.x15, .x15, 0));
+        try self.branchTo(label, .{ .cbnz = .x15 });
+    }
+
+    pub fn branchNotTag(self: *Assembler, x: u8, tag: u3, label: u32) !void {
+        try self.emit(a.andImm(.x15, phys(x), 7).?);
+        try self.emit(a.cmpImm(.x15, tag));
+        try self.branchTo(label, .{ .b_cond = .ne });
+    }
+
+    pub fn branchEqImm(self: *Assembler, x: u8, bits: u12, label: u32) !void {
+        try self.emit(a.cmpImm(phys(x), bits));
+        try self.branchTo(label, .{ .b_cond = .eq });
+    }
+
+    /// Load the word `disp` bytes from the address in `base`.
+    pub fn loadField(self: *Assembler, dst: u8, base: u8, disp: i9) !void {
+        try self.emit(a.ldur(phys(dst), phys(base), disp));
+    }
+
+    pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {
+        try self.loadLiteral(.x17, address);
+        try self.emit(a.str(phys(src), .x17, 0));
+    }
+
     pub fn setCmp(self: *Assembler, dst: u8, c: native.Cond, x: u8, y: u8) !void {
         try self.emit(a.cmp(phys(x), phys(y)));
         try self.emit(a.csel(phys(dst), t, nil, condition(c)));

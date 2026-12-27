@@ -10,6 +10,7 @@ const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
 const function = @import("../eval/function.zig");
 const ir = @import("ir.zig");
+const interrupt = @import("../runtime/interrupt.zig");
 const bytecode = @import("bytecode.zig");
 const executable_memory = @import("executable_memory.zig");
 const native_aarch64 = @import("native_aarch64.zig");
@@ -81,7 +82,7 @@ pub const RetargetFn = *const fn (*Context, u64, u64) callconv(.c) Result;
 
 /// The standard functions a primitive's slow path calls, numbered as the
 /// VM numbers them.
-pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul };
+pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul, cons, check_type, symbol_value, symbol_function, interrupt };
 
 pub const stack_exhausted: u64 = @intFromError(error.StackExhausted);
 
@@ -123,10 +124,12 @@ pub fn relocate(bytes: []u8, relocs: []const Reloc, constants: []const Value) er
     for (relocs) |reloc| {
         if (@as(usize, reloc.at) + 8 > bytes.len) return error.InvalidReloc;
         const operand: Value = .{ .raw = reloc.operand };
-        if (reloc.kind != .constant and !operand.isSymbol()) return error.InvalidReloc;
+        if (reloc.kind.namesSymbol() and !operand.isSymbol()) return error.InvalidReloc;
         const word: u64 = switch (reloc.kind) {
             .symbol => reloc.operand,
             .cell => @intFromPtr(&symbol_mod.symbol(operand).function_cell),
+            .value_cell => @intFromPtr(&symbol_mod.symbol(operand).value_cell),
+            .interrupt_flag => interrupt.flagAddress(),
             .constant => if (reloc.operand < constants.len) @intFromPtr(&constants[@intCast(reloc.operand)]) else return error.InvalidReloc,
             _ => return error.InvalidReloc,
         };
@@ -265,6 +268,9 @@ const Plan = struct {
     /// and which blocks those are.
     frameless: bool = false,
     before_setup: []bool,
+    /// Where each block a later block jumps back to tests for an
+    /// interrupt, or NONE.
+    check_at: []u32,
     calls: std.ArrayListUnmanaged(u32) = .empty,
     positional: u32,
     frame_slots: u32 = 0,
@@ -297,6 +303,7 @@ const Plan = struct {
             .fused = try arena.alloc(bool, f.insts.items.len),
             .branch = try arena.alloc(BranchPlan, f.blocks.items.len),
             .setup_at = try arena.alloc(bool, f.blocks.items.len),
+            .check_at = try filled(arena, f.blocks.items.len, NONE),
             .before_setup = try arena.alloc(bool, f.blocks.items.len),
             .positional = code.positional(),
             .pool_size = pool_size,
@@ -342,6 +349,8 @@ const Plan = struct {
                     .@"const" => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
                     .copy, .box_bool, .save_state, .jump, .branch, .@"return" => {},
                     .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal, .eq, .not => {},
+                    .car, .cdr, .cons, .load_global, .store_global, .load_function => {},
+                    .check_type => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
                     .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => {},
                     .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal => {},
                     .call_global => switch (inst.mode) {
@@ -404,10 +413,22 @@ const Plan = struct {
     }
 
     fn number(self: *Plan) !void {
+        var successors: std.ArrayListUnmanaged(BlockId) = .empty;
+        for (self.order, 0..) |b, i| {
+            successors.clearRetainingCapacity();
+            try self.f.successors(b, &successors, self.arena);
+            for (successors.items) |s| {
+                if (self.place[s] <= i) self.check_at[s] = 0;
+            }
+        }
         var p: u32 = 0;
         for (self.order) |b| {
             self.block_start[b] = p;
             p += 1;
+            if (self.check_at[b] != NONE) {
+                self.check_at[b] = p;
+                p += 1;
+            }
             for (self.f.blocks.items[b].insts.items) |id| {
                 if (self.f.insts.items[id].erased) continue;
                 self.pos[id] = p;
@@ -581,17 +602,26 @@ const Plan = struct {
         }
         for (f.insts.items, 0..) |*inst, id| {
             if (self.pos[id] == NONE or inst.erased or !hasSlowPath(f, inst)) continue;
-            const p = self.pos[id];
-            for (self.loc, 0..) |loc, v| {
-                if (loc != .reg or self.home[v] != NONE) continue;
-                if (self.start[v] < p and p < self.end[v]) self.home[v] = self.newHome();
-            }
+            self.giveHomes(self.pos[id]);
+        }
+        for (self.order) |b| {
+            if (self.check_at[b] != NONE) self.giveHomes(self.check_at[b]);
+        }
+    }
+
+    /// A frame slot for each register value live across a slow path at
+    /// `p` to be saved in.
+    fn giveHomes(self: *Plan, p: u32) void {
+        for (self.loc, 0..) |loc, v| {
+            if (loc != .reg or self.home[v] != NONE) continue;
+            if (self.start[v] < p and p < self.end[v]) self.home[v] = self.newHome();
         }
     }
 
     /// Whether `b` calls a function, writes a frame slot, or, outside
     /// the entry block, has a slow path.
     fn needsSetup(self: *const Plan, b: BlockId) bool {
+        if (self.check_at[b] != NONE) return true;
         if (b != self.order[0]) {
             for (self.f.blocks.items[b].insts.items) |id| {
                 const inst = &self.f.insts.items[id];
@@ -726,9 +756,30 @@ fn constantIndex(code: *const bytecode.Code, k: Value) ?usize {
 fn hasSlowPath(f: *const ir.Function, inst: *const ir.Inst) bool {
     return switch (inst.op) {
         .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal => true,
+        .car, .cdr, .cons, .check_type, .load_global, .load_function => true,
         .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => f.values.items[inst.result].type != .fixnum,
         else => false,
     };
+}
+
+/// The types a check of a value's tag decides.
+const InlineType = enum { fixnum, single_float, cons, list, other };
+
+fn inlineType(spec: Value) InlineType {
+    if (!spec.isSymbol()) return .other;
+    const names = [_]struct { []const u8, InlineType }{
+        .{ "FIXNUM", .fixnum },
+        .{ "SINGLE-FLOAT", .single_float },
+        .{ "CONS", .cons },
+        .{ "LIST", .list },
+    };
+    const sym = symbol_mod.symbol(spec);
+    const home = sym.home orelse return .other;
+    if (!std.mem.eql(u8, home.name, "COMMON-LISP")) return .other;
+    for (names) |entry| {
+        if (std.mem.eql(u8, sym.name, entry[0])) return entry[1];
+    }
+    return .other;
 }
 
 fn compareCond(op: ir.Op) ?Cond {
@@ -753,6 +804,12 @@ fn fallbackOf(op: ir.Op) Fallback {
         .greater => .greater,
         .less_equal => .less_equal,
         .greater_equal => .greater_equal,
+        .car => .car,
+        .cdr => .cdr,
+        .cons => .cons,
+        .check_type => .check_type,
+        .load_global => .symbol_value,
+        .load_function => .symbol_function,
         else => .num_equal,
     };
 }
@@ -777,6 +834,8 @@ const Stub = union(enum) {
         operands: [2]u8,
         count: u8,
         saves: []ValueId,
+        /// A constant passed after the operands, in `t1`.
+        k: ?Value = null,
         /// The value it makes, and where the fast path goes on, or the
         /// edges of the branch it decides.
         dst: ValueId = NONE,
@@ -824,6 +883,7 @@ fn Lowering(comptime A: type) type {
                     if (plan.frameless) try self.asm_.prologue();
                     try self.setup();
                 }
+                if (plan.check_at[b] != NONE) try self.interruptCheck(plan.check_at[b]);
                 const next: BlockId = if (i + 1 < plan.order.len) plan.order[i + 1] else NONE;
                 try self.block(b, next);
             }
@@ -835,6 +895,22 @@ fn Lowering(comptime A: type) type {
             try self.asm_.epilogue();
             const bytes = try self.asm_.finish();
             return .{ .bytes = bytes, .sites = self.sites.items, .relocs = self.asm_.relocations() };
+        }
+
+        /// Have the runtime take a waiting interrupt here, at `p`.
+        fn interruptCheck(self: *Self, p: u32) !void {
+            const slow = try self.asm_.newLabel();
+            try self.asm_.branchInterrupt(.{ .kind = .interrupt_flag, .operand = 0, .bits = interrupt.flagAddress() }, slow);
+            const resume_at = try self.asm_.newLabel();
+            try self.asm_.bind(resume_at);
+            try self.stubs.append(self.plan.arena, .{ .fallback = .{
+                .label = slow,
+                .which = .interrupt,
+                .operands = .{ t1, t1 },
+                .count = 0,
+                .saves = try self.plan.liveAcross(p),
+                .resume_at = resume_at,
+            } });
         }
 
         fn setup(self: *Self) !void {
@@ -957,15 +1033,42 @@ fn Lowering(comptime A: type) type {
                 .param, .save_state => {},
                 .@"const" => {
                     const r = self.target(inst.result);
-                    if (inst.k.isSymbol()) {
-                        try self.asm_.immRef(r, .{ .kind = .symbol, .operand = inst.k.raw, .bits = inst.k.raw });
-                    } else if (immediate(inst.k)) {
-                        try self.asm_.imm(r, inst.k.raw);
-                    } else {
-                        const k = constantIndex(self.plan.code, inst.k).?;
-                        try self.asm_.loadAbs(r, .{ .kind = .constant, .operand = k, .bits = @intFromPtr(&self.plan.code.constants[k]) });
-                    }
+                    try self.constant(r, inst.k);
                     try self.keep(inst.result, r);
+                },
+                .car, .cdr => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const slow = try self.asm_.newLabel();
+                    try self.asm_.branchNotTag(a, @backingInt(value.Tag.cons), slow);
+                    const r = self.targetApart(inst.result, a, a);
+                    const untagged = -@as(i9, @backingInt(value.Tag.cons));
+                    try self.asm_.loadField(r, a, if (inst.op == .car) untagged else untagged + 8);
+                    try self.finishSlow(inst, p, slow, r, .{ a, a }, 1, null);
+                },
+                .cons => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const c = try self.use(self.operand(inst, 1), t1);
+                    const slow = try self.asm_.newLabel();
+                    try self.asm_.jump(slow);
+                    try self.slowPath(inst, p, slow, .{ a, c }, 2, null);
+                },
+                .check_type => try self.checkType(inst, p),
+                .load_global, .load_function => {
+                    const r = self.target(inst.result);
+                    const sym = symbol_mod.symbol(inst.k);
+                    const cell: Ref = if (inst.op == .load_global)
+                        .{ .kind = .value_cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.value_cell) }
+                    else
+                        .{ .kind = .cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.function_cell) };
+                    try self.asm_.loadAbs(r, cell);
+                    const slow = try self.asm_.newLabel();
+                    try self.asm_.branchEqImm(r, @intCast(value.SPECIAL_UNBOUND.raw), slow);
+                    try self.finishSlow(inst, p, slow, r, .{ t1, t1 }, 1, inst.k);
+                },
+                .store_global => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const sym = symbol_mod.symbol(inst.k);
+                    try self.asm_.storeAbs(a, .{ .kind = .value_cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.value_cell) });
                 },
                 .copy, .box_bool => try self.move(self.plan.loc[inst.result], self.plan.loc[self.operand(inst, 0)]),
                 .add, .sub, .mul, .fix_add, .fix_sub, .fix_mul => {
@@ -984,7 +1087,7 @@ fn Lowering(comptime A: type) type {
                         return self.keep(inst.result, r);
                     }
                     try self.asm_.arith(op, r, a, c, slow);
-                    try self.finishSlow(inst, p, slow, r, .{ a, c }, 2);
+                    try self.finishSlow(inst, p, slow, r, .{ a, c }, 2, null);
                 },
                 .inc, .dec, .fix_inc, .fix_dec => {
                     const a = try self.use(self.operand(inst, 0), t0);
@@ -997,7 +1100,7 @@ fn Lowering(comptime A: type) type {
                         return self.keep(inst.result, r);
                     }
                     try self.asm_.arithImm(op, r, a, 8, slow);
-                    try self.finishSlow(inst, p, slow, r, .{ a, a }, 1);
+                    try self.finishSlow(inst, p, slow, r, .{ a, a }, 1, null);
                 },
                 .less, .greater, .less_equal, .greater_equal, .num_equal, .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal, .eq => {
                     const a = try self.use(self.operand(inst, 0), t0);
@@ -1051,10 +1154,50 @@ fn Lowering(comptime A: type) type {
             }
         }
 
+        /// Put the constant `k` in `r`.
+        fn constant(self: *Self, r: u8, k: Value) !void {
+            if (k.isSymbol()) {
+                try self.asm_.immRef(r, .{ .kind = .symbol, .operand = k.raw, .bits = k.raw });
+            } else if (immediate(k)) {
+                try self.asm_.imm(r, k.raw);
+            } else {
+                const index = constantIndex(self.plan.code, k).?;
+                try self.asm_.loadAbs(r, .{ .kind = .constant, .operand = index, .bits = @intFromPtr(&self.plan.code.constants[index]) });
+            }
+        }
+
+        /// Test a value's type inline for the types a tag tells, and
+        /// have the runtime test it for the rest.
+        fn checkType(self: *Self, inst: *const ir.Inst, p: u32) !void {
+            const a = try self.use(self.operand(inst, 0), t0);
+            const slow = try self.asm_.newLabel();
+            const spec = inlineType(inst.k);
+            switch (spec) {
+                .fixnum => try self.asm_.branchNotFixnum(a, null, slow),
+                .single_float => try self.asm_.branchNotTag(a, @backingInt(value.Tag.single_float), slow),
+                .cons => try self.asm_.branchNotTag(a, @backingInt(value.Tag.cons), slow),
+                .list => {
+                    const listed = try self.asm_.newLabel();
+                    try self.asm_.branchNil(a, true, listed);
+                    try self.asm_.branchNotTag(a, @backingInt(value.Tag.cons), slow);
+                    try self.asm_.bind(listed);
+                },
+                .other => try self.asm_.jump(slow),
+            }
+            if (spec != .other) try self.keep(inst.result, a);
+            try self.slowPath(inst, p, slow, .{ a, t1 }, 2, inst.k);
+        }
+
         /// Keep an arithmetic result computed into `r`, and queue the
         /// slow path that calls the standard function instead.
-        fn finishSlow(self: *Self, inst: *const ir.Inst, p: u32, slow: u32, r: u8, operands: [2]u8, count: u8) !void {
+        fn finishSlow(self: *Self, inst: *const ir.Inst, p: u32, slow: u32, r: u8, operands: [2]u8, count: u8, k: ?Value) !void {
             try self.keep(inst.result, r);
+            try self.slowPath(inst, p, slow, operands, count, k);
+        }
+
+        /// Queue the slow path at `slow` that calls the standard function
+        /// for `inst` with `operands` and goes on after this point.
+        fn slowPath(self: *Self, inst: *const ir.Inst, p: u32, slow: u32, operands: [2]u8, count: u8, k: ?Value) !void {
             const resume_at = try self.asm_.newLabel();
             try self.asm_.bind(resume_at);
             try self.stubs.append(self.plan.arena, .{ .fallback = .{
@@ -1062,6 +1205,7 @@ fn Lowering(comptime A: type) type {
                 .which = fallbackOf(inst.op),
                 .operands = operands,
                 .count = count,
+                .k = k,
                 .saves = try self.plan.liveAcross(p),
                 .dst = inst.result,
                 .resume_at = resume_at,
@@ -1151,6 +1295,7 @@ fn Lowering(comptime A: type) type {
                 .fallback => |fb| {
                     try self.asm_.bind(fb.label);
                     const slot = self.argSlot();
+                    if (fb.k) |k| try self.constant(t1, k);
                     for (fb.operands[0..fb.count], 0..) |r, i| try self.asm_.storeSlot(r, slot + @as(u32, @intCast(i)));
                     const framed = fb.setup and self.plan.frameless;
                     if (framed) try self.asm_.prologue();

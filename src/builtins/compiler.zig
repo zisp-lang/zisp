@@ -319,6 +319,8 @@ fn writeRelocNote(w: *std.Io.Writer, code: *const bytecode.Code, start: usize, e
         switch (reloc.kind) {
             .symbol => try w.print("  ; symbol {s}", .{symbol_mod.symbol(operand).name}),
             .cell => try w.print("  ; function {s}", .{symbol_mod.symbol(operand).name}),
+            .value_cell => try w.print("  ; variable {s}", .{symbol_mod.symbol(operand).name}),
+            .interrupt_flag => try w.writeAll("  ; interrupt flag"),
             else => try w.print("  ; constant {d}", .{reloc.operand}),
         }
     }
