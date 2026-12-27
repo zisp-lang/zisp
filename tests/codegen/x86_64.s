@@ -22,7 +22,7 @@ mov rax, 5
 mov r10, -56
 mov r11, 2147483647
 movabs rax, 0x123456789abcdef0
-movabs r14, 0x0123456789abcdef
+movabs r14, 0x123456789abcdef
 mov eax, 336
 mov r9d, 4000000000
 mov qword ptr [r12 + 48], 0
@@ -64,11 +64,11 @@ imul rax, r14
 imul r9, rcx
 cmovl rax, rdx
 cmove r10, r11
-branch1: jmp branch1+0x1000
-branch2: jmp branch2-0x1000
-branch3: jge branch3+0x1000
+branch1: jmp branch1+4096
+branch2: jmp branch2-4096
+branch3: jge branch3+4096
 branch4: jo branch4-200
-branch5: call branch5+0x10000
+branch5: call branch5+65536
 call rax
 call r11
 jmp r10

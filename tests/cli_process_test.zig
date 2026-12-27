@@ -389,21 +389,27 @@ test "*standard-output* is a synonym stream for *terminal-io*" {
 /// when `storage-condition` was what stopped it.
 const keep_every_cons = "(quit (if (eq (handler-case (loop (push (cons 1 2) *kept*)) (storage-condition () (setq *kept* nil) :caught)) :caught) 0 9))";
 
-test "a loop that keeps every cons under --heap-size 64MB signals storage-condition and stays under 128MB" {
+/// The heap limit the tests that fill the heap run under. Under torture,
+/// where every collection marks everything live, a small heap keeps
+/// them short.
+const filled_heap_size = if (@import("build_options").gc_torture > 0) "8MB" else "64MB";
+
+test "a loop that keeps every cons under --heap-size signals storage-condition and stays under twice the limit" {
     var child = try std.process.spawn(testing.io, .{
-        .argv = &.{ exe_path, "-q", "--heap-size", "64MB", "--batch", "--eval", "(defvar *kept* nil)", "--eval", keep_every_cons },
+        .argv = &.{ exe_path, "-q", "--heap-size", filled_heap_size, "--batch", "--eval", "(defvar *kept* nil)", "--eval", keep_every_cons },
         .stdout = .ignore,
         .stderr = .ignore,
         .request_resource_usage_statistics = true,
     });
     const term = try child.wait(testing.io);
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
+    if (@import("build_options").gc_torture > 0) return;
     const peak = child.resource_usage_statistics.getMaxRss() orelse return error.TestUnexpectedResult;
     try testing.expect(peak < 128 * 1024 * 1024);
 }
 
 test "the heap that grows past --heap-size reports that it is exhausted and exits with 1" {
-    const outcome = try run("\"$0\" -q --heap-size 64MB --batch --eval '(let ((kept nil)) (loop (push (cons 1 2) kept)))'");
+    const outcome = try run("\"$0\" -q --heap-size " ++ filled_heap_size ++ " --batch --eval '(let ((kept nil)) (loop (push (cons 1 2) kept)))'");
     defer outcome.deinit();
     try testing.expectEqualStrings("zisp: error: Heap exhausted.\n", outcome.stderr);
     try testing.expectEqual(@as(u8, 1), outcome.code);

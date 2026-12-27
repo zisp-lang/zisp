@@ -1,6 +1,7 @@
 //! The natives `compile` is built on.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const value = @import("../runtime/value.zig");
 const heap = @import("../runtime/heap.zig");
 const symbol_mod = @import("../runtime/symbol.zig");
@@ -43,7 +44,7 @@ pub fn registerCompiler(ev: *Evaluator) !void {
     if (symbol_mod.symbol(derive).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(derive).value_cell = value.NIL;
     const native_code = try ev.interner.internExtension(compiler.NATIVE_CODE);
     symbol_mod.symbol(native_code).special = true;
-    if (symbol_mod.symbol(native_code).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(native_code).value_cell = if (build_options.native_code) value.T else value.NIL;
+    if (symbol_mod.symbol(native_code).value_cell.equalsRaw(value.SPECIAL_UNBOUND)) symbol_mod.symbol(native_code).value_cell = if (build_options.native_code and compiler.executable_memory.supported) value.T else value.NIL;
     // Set to write fasls big-endian, which is what tests the loader's
     // byte swapping.
     const big = try ev.interner.intern("*%FASL-BIG-ENDIAN*");
@@ -264,7 +265,70 @@ fn disassemblyFn(p: *anyopaque, args: []const Value) Error!Value {
         try w.writeByte('\n');
         pc += 1 + extra;
     }
+    try writeMachineCode(ev, w, code);
     return ev.heap.allocString(out.written());
+}
+
+/// The listing of the machine code `code` runs, when it has some. The
+/// words that hold this session's addresses read as zero, and the note
+/// on each says what the loader puts there.
+fn writeMachineCode(ev: *Evaluator, w: *std.Io.Writer, code: *const bytecode.Code) Error!void {
+    if (code.native == 0) return;
+    const bytes = try compiler.savedNativeBytes(ev.allocator, code);
+    defer ev.allocator.free(bytes);
+    try w.print("Machine code, {s}, {d} bytes\n", .{ @tagName(builtin.cpu.arch), bytes.len });
+    var at: usize = 0;
+    switch (builtin.cpu.arch) {
+        .aarch64 => {
+            var pool_start = bytes.len;
+            while (at < pool_start) : (at += 4) {
+                const word = std.mem.readInt(u32, bytes[at..][0..4], .little);
+                try w.print("{d:>5}  ", .{at});
+                try compiler.decode_aarch64.write(w, word);
+                if (compiler.decode_aarch64.literalOffset(word)) |offset| {
+                    const literal: usize = @intCast(@as(isize, @intCast(at)) + offset);
+                    pool_start = @min(pool_start, literal);
+                    try writeRelocNote(w, code, literal, literal + 8);
+                }
+                try writeSiteNote(w, code, at + 4);
+                try w.writeByte('\n');
+            }
+            while (at < bytes.len) : (at += 8) {
+                try w.print("{d:>5}  .quad 0x{x}", .{ at, std.mem.readInt(u64, bytes[at..][0..8], .little) });
+                try writeRelocNote(w, code, at, at + 8);
+                try w.writeByte('\n');
+            }
+        },
+        else => while (at < bytes.len) {
+            try w.print("{d:>5}  ", .{at});
+            const start = at;
+            at += try compiler.decode_x86_64.write(w, bytes[at..]);
+            try writeRelocNote(w, code, start, at);
+            try writeSiteNote(w, code, at);
+            try w.writeByte('\n');
+        },
+    }
+}
+
+/// A note naming what the loader writes into the word that starts from
+/// `start` up to `end`, if any does.
+fn writeRelocNote(w: *std.Io.Writer, code: *const bytecode.Code, start: usize, end: usize) Error!void {
+    for (code.native_relocs) |reloc| {
+        if (reloc.at < start or reloc.at >= end) continue;
+        const operand: Value = .{ .raw = reloc.operand };
+        switch (reloc.kind) {
+            .symbol => try w.print("  ; symbol {s}", .{symbol_mod.symbol(operand).name}),
+            .cell => try w.print("  ; function {s}", .{symbol_mod.symbol(operand).name}),
+            else => try w.print("  ; constant {d}", .{reloc.operand}),
+        }
+    }
+}
+
+/// A note giving the line of the call that returns to `offset`.
+fn writeSiteNote(w: *std.Io.Writer, code: *const bytecode.Code, offset: usize) Error!void {
+    for (code.native_sites) |site| {
+        if (site.offset == offset and site.line != 0) try w.print("  ; line {d}", .{site.line});
+    }
 }
 
 /// `(%call-cache-counters)`: how the call sites' caches have fared, as a

@@ -40,8 +40,8 @@ pub fn build(b: *std.Build) void {
     const native_code = b.option(
         bool,
         "native-code",
-        "Start with ext:*native-code* true, so compile makes machine code",
-    ) orelse false;
+        "Start with ext:*native-code* true, so compile makes machine code where the host runs it",
+    ) orelse true;
 
     // -Ddispatch picks how the bytecode VM goes from one instruction to
     // the next: one switch in a loop, a switch that jumps from each
@@ -300,6 +300,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = build_options_module },
         },
     });
+    if (!freestanding) addAsdfImports(b, suite_runtime, &asdf_files);
     const suite_exe = b.addExecutable(.{
         .name = "zisp",
         .root_module = b.createModule(.{

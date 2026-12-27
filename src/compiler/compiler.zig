@@ -18,6 +18,8 @@ pub const vm = @import("vm.zig");
 pub const executable_memory = @import("executable_memory.zig");
 pub const aarch64 = @import("aarch64.zig");
 pub const x86_64 = @import("x86_64.zig");
+pub const decode_aarch64 = @import("decode_aarch64.zig");
+pub const decode_x86_64 = @import("decode_x86_64.zig");
 pub const native = @import("native.zig");
 
 const Value = value.Value;

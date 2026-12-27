@@ -16,9 +16,9 @@
                           (codegen-tak-native (1- y) z x)
                           (codegen-tak-native (1- z) x y))))
 
-(compile 'codegen-tak)
-(let ((ext:*native-code* t))
-  (compile 'codegen-tak-native))
+(let ((ext:*native-code* nil))
+  (compile 'codegen-tak))
+(compile 'codegen-tak-native)
 
 (defun codegen-tak-time (label tak)
   (let ((start (get-internal-run-time)))

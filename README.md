@@ -128,7 +128,7 @@ zig build -Doptimize=ReleaseFast    # Zig optimization mode
 zig build -Dfreestanding=true       # leave out the file system and the FFI
 zig build -Ddispatch=threaded       # bytecode dispatch: loop (default), threaded, or tail
 zig build -Dgc-torture=100          # collect every 100 allocations (0 = off)
-zig build -Dnative-code=true        # start with ext:*native-code* true
+zig build -Dnative-code=false       # start with ext:*native-code* nil
 zig build -Dansi-tests=true         # run ansi-test as part of zig build
 zig build -Dprofile=true            # profiling hooks (no effect yet)
 ```

@@ -99,6 +99,7 @@ comptime {
     _ = @import("builtins/compile_file_test.zig");
     _ = @import("codegen/executable_memory_test.zig");
     _ = @import("codegen/encoder_test.zig");
+    _ = @import("codegen/decoder_test.zig");
     _ = @import("codegen/native_test.zig");
     _ = @import("repl/repl_test.zig");
     _ = @import("repl/debugger_test.zig");

@@ -944,10 +944,55 @@ test "disassemble lists a function compiled with debug 3 as the golden file does
 test "disassemble lists a typed loop with fixnum instructions as the golden file does" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(setq ext:*native-code* nil)");
     try zisp.builtins.system.loadPath(&fx.ev, "tests/disassemble-golden/sum-below.lisp");
     fx.aw.clearRetainingCapacity();
     _ = try fx.evalStr("(disassemble 'sum-below)");
     try testing.expectEqualStrings(@embedFile("../disassemble-golden/sum-below.expected"), fx.aw.written());
+}
+
+test "disassemble lists the machine code of a function compile made native code for" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try zisp.builtins.system.loadPath(&fx.ev, "tests/disassemble-golden/native-tak.lisp");
+    fx.aw.clearRetainingCapacity();
+    _ = try fx.evalStr("(disassemble 'native-tak)");
+    const listing = fx.aw.written();
+    const heading = "Machine code, " ++ @tagName(@import("builtin").cpu.arch) ++ ", ";
+    try testing.expect(std.mem.indexOf(u8, listing, heading) != null);
+    try testing.expect(std.mem.indexOf(u8, listing, "  ret\n") != null);
+    try testing.expect(std.mem.indexOf(u8, listing, "  ; function NATIVE-TAK") != null);
+    try testing.expect(std.mem.indexOf(u8, listing, "  ; line 4\n") != null);
+    try testing.expect(std.mem.indexOf(u8, listing, "  ; symbol NATIVE-TAK") != null);
+}
+
+test "disassemble notes the constant a word of machine code holds" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defun shelf-label (n) (if (< n 10) \"low\" \"stocked\"))");
+    _ = try fx.evalStr("(let ((ext:*native-code* t)) (compile 'shelf-label))");
+    fx.aw.clearRetainingCapacity();
+    _ = try fx.evalStr("(disassemble 'shelf-label)");
+    try testing.expect(std.mem.indexOf(u8, fx.aw.written(), "  ; constant 1\n") != null);
+}
+
+test "ext:*native-code* starts true where the host runs machine code, unless the build turns it off" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    const expected = @import("build_options").native_code and zisp.compiler.executable_memory.supported;
+    try testing.expectEqual(expected, !(try fx.evalStr("ext:*native-code*")).equalsRaw(value.NIL));
+}
+
+test "disassemble lists no machine code for a function compiled with native code off" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr("(defun bytecode-tak (x) (1+ x))");
+    _ = try fx.evalStr("(let ((ext:*native-code* nil)) (compile 'bytecode-tak))");
+    fx.aw.clearRetainingCapacity();
+    _ = try fx.evalStr("(disassemble 'bytecode-tak)");
+    try testing.expect(std.mem.indexOf(u8, fx.aw.written(), "Machine code") == null);
 }
 
 /// The IR of the function the `defun` at the top of `path` defines.

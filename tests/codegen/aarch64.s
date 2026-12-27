@@ -1,8 +1,8 @@
 .text
 movz x0, #0x150
 movz x9, #0xffff, lsl #16
-movz x28, #1, lsl #48
-movn x1, #55
+movz x28, #0x1, lsl #48
+movn x1, #0x37
 movk x2, #0x1234, lsl #32
 mov x19, x0
 mov x0, x30
