@@ -507,7 +507,7 @@ test "the same source compiles to the bytes the aarch64 and x86_64 fixtures hold
     defer tmp.cleanup();
     const path = try writeTemp(&tmp, "cross.lisp", cross_source);
     defer testing.allocator.free(path);
-    const form = try std.fmt.allocPrint(testing.allocator, "(namestring (compile-file \"{s}\"))", .{path});
+    const form = try std.fmt.allocPrint(testing.allocator, "(let ((ext:*native-code* nil)) (namestring (compile-file \"{s}\")))", .{path});
     defer testing.allocator.free(form);
     const fasl_path = try heap_mod.stringUtf8Alloc(testing.allocator, try fx.evalStr(form));
     defer testing.allocator.free(fasl_path);
@@ -712,6 +712,88 @@ test "a fasl whose object groups do not fit its forms, objects and code is refus
         defer fx.deinit(testing.allocator);
         try testing.expect((try fx.evalStr(check)).equalsRaw(value.T));
     }
+}
+
+const native_source =
+    \\(eval-when (:compile-toplevel) (setq ext:*native-code* t))
+    \\(defun native-tak (x y z)
+    \\  (if (not (< y x))
+    \\      z
+    \\      (native-tak (native-tak (1- x) y z) (native-tak (1- y) z x) (native-tak (1- z) x y))))
+    \\(defun native-bottom (n) (if (< n 1) (error "Reached the bottom.") n))
+    \\(defun native-descend (n)
+    \\  (1+ (native-bottom (1- n))))
+    \\(defun native-add (x y) (+ x y))
+;
+
+test "a fasl holding machine code loads it and runs it" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "native.lisp", native_source);
+    defer testing.allocator.free(bytes);
+
+    try testing.expect((try loadElsewhere(&tmp, bytes,
+        \\(and (cl::%native-function-p #'native-tak) (eql (native-tak 18 12 6) 7)
+        \\     (cl::%native-function-p #'native-add) (eql (native-add 2 3) 5))
+    )).equalsRaw(value.T));
+}
+
+test "a backtrace through machine code a fasl loaded gives the place each call was written" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "native.lisp", native_source);
+    defer testing.allocator.free(bytes);
+
+    try testing.expect((try loadElsewhere(&tmp, bytes,
+        \\(let ((frame (first (block captured
+        \\                      (let ((*debugger-hook* (lambda (condition hook)
+        \\                                               (declare (ignore condition hook))
+        \\                                               (return-from captured (backtrace)))))
+        \\                        (native-descend 1))))))
+        \\  (and (cl::%native-function-p #'native-descend)
+        \\       (equal (first frame) "NATIVE-BOTTOM")
+        \\       (equal (rest (second frame)) '(8 7))))
+    )).equalsRaw(value.T));
+}
+
+test "a fasl's machine code another build made runs as bytecode" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "native.lisp", native_source);
+    defer testing.allocator.free(bytes);
+    var key: [4]u8 = undefined;
+    std.mem.writeInt(u32, &key, zisp.compiler.native.saved_key, .little);
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, bytes, at, &key)) |found| : (at = found + 4) {
+        std.mem.writeInt(u32, bytes[found..][0..4], zisp.compiler.native.saved_key ^ 2, .little);
+    }
+
+    try testing.expect((try loadElsewhere(&tmp, bytes,
+        \\(and (not (cl::%native-function-p #'native-tak)) (eql (native-tak 18 12 6) 7))
+    )).equalsRaw(value.T));
+}
+
+test "a fasl whose machine code runs past its code section is refused" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try compiledBytes(&tmp, "native.lisp", native_source);
+    defer testing.allocator.free(bytes);
+    var key: [4]u8 = undefined;
+    std.mem.writeInt(u32, &key, zisp.compiler.native.saved_key, .little);
+    const found = std.mem.indexOf(u8, bytes, &key).?;
+    std.mem.writeInt(u32, bytes[found + 4 ..][0..4], 0x7FFFFFFF, .little);
+    const path = try writeTemp(&tmp, "broken.zfasl", bytes);
+    defer testing.allocator.free(path);
+    const check = try std.fmt.allocPrint(testing.allocator, "(handler-case (progn (load \"{s}\") nil) (file-error () t))", .{path});
+    defer testing.allocator.free(check);
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+
+    try testing.expect((try fx.evalStr(check)).equalsRaw(value.T));
 }
 
 test "a compiled file evaluates a load-time-value form once, when the fasl loads" {

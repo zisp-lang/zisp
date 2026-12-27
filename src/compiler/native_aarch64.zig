@@ -7,6 +7,7 @@ const native = @import("native.zig");
 const Reg = a.Reg;
 const Allocator = std.mem.Allocator;
 const offsets = native.offsets;
+const Ref = native.Ref;
 
 const context: Reg = .x19;
 const frame: Reg = .x20;
@@ -64,7 +65,9 @@ pub const Assembler = struct {
     fixups: std.ArrayListUnmanaged(Fixup) = .empty,
     /// Words loaded by `ldr` from after the code, and the loads.
     literals: std.ArrayListUnmanaged(u64) = .empty,
+    literal_refs: std.ArrayListUnmanaged(?Ref) = .empty,
     literal_loads: std.ArrayListUnmanaged(LiteralLoad) = .empty,
+    relocs: std.ArrayListUnmanaged(native.Reloc) = .empty,
 
     const Fixup = struct {
         at: u32,
@@ -117,7 +120,8 @@ pub const Assembler = struct {
         }
         if (self.literals.items.len > 0 and self.words.items.len % 2 != 0) try self.emit(a.brk(0));
         const pool_start = self.words.items.len;
-        for (self.literals.items) |literal| {
+        for (self.literals.items, self.literal_refs.items, 0..) |literal, ref, i| {
+            if (ref) |r| try self.relocs.append(self.allocator, .{ .at = @intCast((pool_start + i * 2) * 4), .kind = r.kind, .operand = r.operand });
             try self.emit(@truncate(literal));
             try self.emit(@truncate(literal >> 32));
         }
@@ -142,10 +146,17 @@ pub const Assembler = struct {
         }
     }
 
-    /// Load `bits` from the literal pool.
-    fn loadLiteral(self: *Assembler, rd: Reg, bits: u64) !void {
-        const index = std.mem.indexOfScalar(u64, self.literals.items, bits) orelse blk: {
-            try self.literals.append(self.allocator, bits);
+    /// The words a loader has to patch, once `finish` has laid out the
+    /// literal pool.
+    pub fn relocations(self: *const Assembler) []const native.Reloc {
+        return self.relocs.items;
+    }
+
+    /// Load `ref`'s word from the literal pool.
+    fn loadLiteral(self: *Assembler, rd: Reg, ref: Ref) !void {
+        const index = std.mem.indexOfScalar(u64, self.literals.items, ref.bits) orelse blk: {
+            try self.literals.append(self.allocator, ref.bits);
+            try self.literal_refs.append(self.allocator, ref);
             break :blk self.literals.items.len - 1;
         };
         try self.literal_loads.append(self.allocator, .{ .at = @intCast(self.words.items.len), .literal = @intCast(index), .rt = rd });
@@ -215,8 +226,12 @@ pub const Assembler = struct {
         try self.emit(a.str(phys(src), frame, slotOffset(slot)));
     }
 
-    pub fn loadAbs(self: *Assembler, dst: u8, address: usize) !void {
-        try self.movImm(phys(dst), address);
+    pub fn immRef(self: *Assembler, dst: u8, ref: Ref) !void {
+        try self.loadLiteral(phys(dst), ref);
+    }
+
+    pub fn loadAbs(self: *Assembler, dst: u8, address: Ref) !void {
+        try self.loadLiteral(phys(dst), address);
         try self.emit(a.ldr(phys(dst), phys(dst), 0));
     }
 
@@ -306,7 +321,7 @@ pub const Assembler = struct {
     /// takes `argc` arguments, which are in the slots from `slot`, or go
     /// to `slow`. A tail call moves the arguments to the frame's first
     /// slots and jumps, so the callee's frame replaces this one.
-    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
+    pub fn callGlobal(self: *Assembler, cell: Ref, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
         const untag = -@as(i9, offsets.heap_tag);
         try self.loadLiteral(.x16, cell);
         try self.emit(a.ldr(.x16, .x16, 0));
@@ -378,11 +393,11 @@ pub const Assembler = struct {
     /// Call the function in `symbol`'s cell through the runtime, with
     /// the arguments in the slots from `slot`. The slot before them,
     /// which a direct call puts the callee in, gets NIL.
-    pub fn callSlow(self: *Assembler, symbol: u64, argc: u32, slot: u32, multiple: bool) !void {
+    pub fn callSlow(self: *Assembler, symbol: Ref, argc: u32, slot: u32, multiple: bool) !void {
         try self.emit(a.str(nil, frame, slotOffset(slot - 1)));
         try self.noteFrame();
         try self.emit(a.mov(.x0, context));
-        try self.movImm(.x1, symbol);
+        try self.loadLiteral(.x1, symbol);
         try self.addLarge(.x2, frame, @as(u64, slot) * 8);
         try self.emit(a.movz(.x3, @intCast(argc), 0));
         try self.emit(a.movz(.x4, @intFromBool(multiple), 0));

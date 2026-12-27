@@ -12,6 +12,8 @@ const env_mod = @import("../eval/env.zig");
 const eval_mod = @import("../eval/eval.zig");
 const bytecode = @import("../compiler/bytecode.zig");
 const fasl = @import("../compiler/fasl.zig");
+const compiler = @import("../compiler/compiler.zig");
+const native_mod = @import("../compiler/native.zig");
 const hash_tables = @import("hash_tables.zig");
 const streams = @import("streams.zig");
 const system = @import("system.zig");
@@ -26,7 +28,7 @@ const Code = bytecode.Code;
 
 pub const MAGIC = "ZISPIMG\x00";
 pub const MAJOR: u16 = 4;
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = 1;
 const NONE: u32 = 0xFFFFFFFF;
 
 const SectionKind = enum(u32) { natives = 1, code = 2, packages = 3, objects = 4, contents = 5, state = 6, _ };
@@ -478,7 +480,28 @@ const Writer = struct {
         try self.int(u32, @intCast(code.function_slots.len));
         for (code.function_slots) |slot| try self.int(u32, slot);
         try self.text(code.source_file orelse "");
+        try self.writeNative(code);
         try self.endSection(at);
+    }
+
+    fn writeNative(self: *Writer, code: *const Code) !void {
+        if (code.native == 0) return self.int(u32, 0);
+        try self.int(u32, native_mod.saved_key);
+        try self.int(u32, @intCast(code.native_relocs.len));
+        try self.int(u32, @intCast(code.native_sites.len));
+        try self.text(code.native_file orelse "");
+        const bytes = try compiler.savedNativeBytes(self.allocator, code);
+        defer self.allocator.free(bytes);
+        try self.int(u32, @intCast(bytes.len));
+        try self.out.appendSlice(self.allocator, bytes);
+        for (code.native_relocs) |reloc| {
+            try self.int(u32, reloc.at);
+            try self.int(u32, @backingInt(reloc.kind));
+            if (reloc.kind == .constant) try self.int(u64, reloc.operand) else try self.ref(.{ .raw = reloc.operand });
+        }
+        for (code.native_sites) |site| {
+            for ([_]u32{ site.offset, site.line, site.column, site.frame }) |n| try self.int(u32, n);
+        }
     }
 
     /// Number every compiled body and native the walk reached, in the
@@ -668,7 +691,7 @@ const Reader = struct {
 /// can be read in the order they depend on each other.
 const Sections = struct {
     natives: ?usize = null,
-    codes: std.ArrayListUnmanaged(usize) = .empty,
+    codes: std.ArrayListUnmanaged([2]usize) = .empty,
     packages: ?usize = null,
     objects: ?usize = null,
     contents: ?usize = null,
@@ -681,6 +704,8 @@ const Loader = struct {
     r: Reader,
     natives: []Value = &.{},
     codes: []*Code = &.{},
+    /// The machine code saved with each code, when it has any.
+    code_natives: []?SavedNative = &.{},
     code_constants: [][]u64 = &.{},
     code_slots: [][]u64 = &.{},
     packages: []*package_mod.Package = &.{},
@@ -725,7 +750,37 @@ fn readNatives(l: *Loader) Error!void {
     }
 }
 
-fn readCode(l: *Loader) Error!*Code {
+/// Machine code read from an image, with the references of the
+/// symbols its relocations name.
+const SavedNative = struct {
+    key: u32,
+    bytes: []const u8,
+    relocs: []bytecode.NativeReloc,
+    sites: []bytecode.NativeSite,
+    file: []const u8,
+};
+
+/// The machine code at the end of a code section ending at `end`, or
+/// null when there is none.
+fn readNative(l: *Loader, end: usize) Error!?SavedNative {
+    if (l.r.at >= end) return null;
+    const key = try l.r.int(u32);
+    if (key == 0) return null;
+    const reloc_count = try l.r.int(u32);
+    const site_count = try l.r.int(u32);
+    const file = try l.r.text();
+    const len = try l.r.int(u32);
+    if (l.r.at + len > end) return Error.FileError;
+    const bytes = l.r.bytes[l.r.at..][0..len];
+    l.r.at += len;
+    const relocs = try l.scratch.alloc(bytecode.NativeReloc, reloc_count);
+    for (relocs) |*reloc| reloc.* = .{ .at = try l.r.int(u32), .kind = @fromBackingInt(@as(u8, @truncate(try l.r.int(u32)))), .operand = try l.r.int(u64) };
+    const sites = try l.scratch.alloc(bytecode.NativeSite, site_count);
+    for (sites) |*site| site.* = .{ .offset = try l.r.int(u32), .line = try l.r.int(u32), .column = try l.r.int(u32), .frame = try l.r.int(u32) };
+    return .{ .key = key, .bytes = bytes, .relocs = relocs, .sites = sites, .file = file };
+}
+
+fn readCode(l: *Loader, end: usize, index: usize) Error!*Code {
     const keep = l.ev.heap.allocator;
     const name = try l.r.text();
     const flags = try l.r.int(u8);
@@ -754,6 +809,7 @@ fn readCode(l: *Loader) Error!*Code {
     const function_slots = try keep.alloc(u32, try l.r.int(u32));
     for (function_slots) |*slot| slot.* = try l.r.int(u32);
     const file = try l.r.text();
+    l.code_natives[index] = try readNative(l, end);
     const caches = try keep.alloc(bytecode.CallCache, counts[4]);
     @memset(caches, .{});
     const code = try keep.create(Code);
@@ -1189,12 +1245,29 @@ fn linkObjects(l: *Loader, held: anytype) Error!void {
 }
 
 fn fillCode(l: *Loader, held: anytype, code_refs: []const CodeRefs) Error!void {
-    for (l.codes, code_refs) |code, refs| {
+    for (l.codes, code_refs, l.code_natives) |code, refs, saved| {
         for (refs.constants, 0..) |raw, k| code.constants[k] = try l.resolve(held, raw);
         const names = @constCast(code.slot_names);
         for (refs.slots, 0..) |raw, k| names[k] = if (raw == 0) .{ .raw = 0 } else try l.resolve(held, raw);
         try l.ev.registerCode(code);
+        if (saved) |machine| try loadNative(l, held, code, machine);
     }
+    for (held.items()[l.base..][0..l.count]) |made| function.adoptNativeCode(made);
+}
+
+fn loadNative(l: *Loader, held: anytype, code: *Code, saved: SavedNative) Error!void {
+    for (saved.relocs) |*reloc| {
+        if (reloc.kind == .constant) continue;
+        const operand = try l.resolve(held, reloc.operand);
+        reloc.operand = operand.raw;
+    }
+    try compiler.loadSavedNativeCode(l.ev, code, .{
+        .key = saved.key,
+        .bytes = saved.bytes,
+        .relocs = saved.relocs,
+        .sites = saved.sites,
+        .file = if (saved.file.len == 0) null else saved.file,
+    });
 }
 
 const CodeRefs = struct { constants: []u64, slots: []u64 };
@@ -1263,7 +1336,7 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
         if (start + length > bytes.len) return Error.FileError;
         switch (kind) {
             .natives => sections.natives = start,
-            .code => try sections.codes.append(l.scratch, start),
+            .code => try sections.codes.append(l.scratch, .{ start, @intCast(start + length) }),
             .packages => sections.packages = start,
             .objects => sections.objects = start,
             .contents => sections.contents = start,
@@ -1282,11 +1355,12 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
     l.r.at = sections.natives orelse return Error.FileError;
     try readNatives(&l);
     l.codes = try l.scratch.alloc(*Code, sections.codes.items.len);
+    l.code_natives = try l.scratch.alloc(?SavedNative, sections.codes.items.len);
     const code_refs = try l.scratch.alloc(CodeRefs, sections.codes.items.len);
-    for (sections.codes.items, 0..) |at, i| {
-        l.r.at = at;
-        l.codes[i] = try readCode(&l);
-        l.r.at = at;
+    for (sections.codes.items, 0..) |bounds, i| {
+        l.r.at = bounds[0];
+        l.codes[i] = try readCode(&l, bounds[1], i);
+        l.r.at = bounds[0];
         code_refs[i] = try codeReferences(&l);
     }
     l.r.at = sections.packages orelse return Error.FileError;
@@ -1344,12 +1418,13 @@ fn imageRoundTripFn(p: *anyopaque, args: []const Value) Error!Value {
     try w.numberCodeAndNatives();
     const natives_at = w.out.items.len;
     try w.writeNatives();
-    var code_starts: std.ArrayListUnmanaged(usize) = .empty;
-    defer code_starts.deinit(ev.allocator);
+    var code_bounds: std.ArrayListUnmanaged([2]usize) = .empty;
+    defer code_bounds.deinit(ev.allocator);
     for (w.codes.items) |code| {
         try w.pad();
-        try code_starts.append(ev.allocator, w.out.items.len + 16);
+        const start = w.out.items.len + 16;
         try w.writeCode(code);
+        try code_bounds.append(ev.allocator, .{ start, w.out.items.len });
     }
     try w.pad();
     const objects_at = w.out.items.len;
@@ -1360,12 +1435,13 @@ fn imageRoundTripFn(p: *anyopaque, args: []const Value) Error!Value {
     var l: Loader = .{ .ev = ev, .scratch = arena.allocator(), .r = .{ .bytes = w.out.items, .at = natives_at } };
     l.packages = @constCast(ev.interner.registry.list.items);
     try readNatives(&l);
-    l.codes = try l.scratch.alloc(*Code, code_starts.items.len);
-    const code_refs = try l.scratch.alloc(CodeRefs, code_starts.items.len);
-    for (code_starts.items, 0..) |at, i| {
-        l.r.at = at;
-        l.codes[i] = try readCode(&l);
-        l.r.at = at;
+    l.codes = try l.scratch.alloc(*Code, code_bounds.items.len);
+    l.code_natives = try l.scratch.alloc(?SavedNative, code_bounds.items.len);
+    const code_refs = try l.scratch.alloc(CodeRefs, code_bounds.items.len);
+    for (code_bounds.items, 0..) |bounds, i| {
+        l.r.at = bounds[0];
+        l.codes[i] = try readCode(&l, bounds[1], i);
+        l.r.at = bounds[0];
         code_refs[i] = try codeReferences(&l);
     }
     var held = ev.heap.protect();

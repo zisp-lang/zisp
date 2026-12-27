@@ -14,10 +14,12 @@ const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
 const Error = eval_mod.Error;
 const Code = bytecode.Code;
+const compiler = @import("compiler.zig");
+const native = @import("native.zig");
 
 pub const MAGIC = "ZISPFASL";
 pub const MAJOR: u16 = 1;
-pub const MINOR: u16 = 1;
+pub const MINOR: u16 = 2;
 const HEADER_SIZE = 32;
 const NONE: u32 = 0xFFFFFFFF;
 
@@ -247,7 +249,28 @@ pub const Writer = struct {
             try self.int(u32, pos.column);
         }
         for (code.function_slots) |slot| try self.int(u32, slot);
+        try self.writeNative(code);
         try self.endSection(at);
+    }
+
+    fn writeNative(self: *Writer, code: *const Code) WriteError!void {
+        if (code.native == 0) return self.int(u32, 0);
+        try self.int(u32, native.saved_key);
+        try self.int(u32, @intCast(code.native_len));
+        try self.int(u32, @intCast(code.native_relocs.len));
+        try self.int(u32, @intCast(code.native_sites.len));
+        try self.int(u32, if (code.native_file) |file| self.names.get(file).? else NONE);
+        const bytes = try compiler.savedNativeBytes(self.allocator, code);
+        defer self.allocator.free(bytes);
+        try self.out.appendSlice(self.allocator, bytes);
+        for (code.native_relocs) |reloc| {
+            try self.int(u32, reloc.at);
+            try self.int(u32, @backingInt(reloc.kind));
+            try self.int(u32, if (reloc.kind == .constant) @intCast(reloc.operand) else self.indexOf(.{ .raw = reloc.operand }));
+        }
+        for (code.native_sites) |site| {
+            for ([_]u32{ site.offset, site.line, site.column, site.frame }) |n| try self.int(u32, n);
+        }
     }
 
     fn writeObject(self: *Writer, entry: Entry) WriteError!void {
@@ -365,6 +388,10 @@ pub const Writer = struct {
                 for (code.slot_names) |n| {
                     if (n.raw != 0) _ = try self.objectIndex(n);
                 }
+                if (code.native_file) |file| _ = try self.nameIndex(file);
+                for (code.native_relocs) |reloc| {
+                    if (reloc.kind != .constant) _ = try self.objectIndex(.{ .raw = reloc.operand });
+                }
                 try self.drainPending();
             }
             group.* = .{ @intCast(self.entries.items.len), @intCast(self.codes.items.len) };
@@ -429,6 +456,17 @@ const PendingCode = struct {
     slot_values: []Value,
     name: u32,
     file: u32,
+    native: ?PendingNative = null,
+};
+
+/// Machine code read from a fasl, with the indices of the symbols its
+/// relocations name.
+const PendingNative = struct {
+    key: u32,
+    bytes: []const u8,
+    relocs: []bytecode.NativeReloc,
+    sites: []bytecode.NativeSite,
+    file: u32,
 };
 
 /// Load the binary fasl `bytes`: rebuild its code and objects and run
@@ -465,7 +503,7 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
         const start = r.at;
         if (start + length > bytes.len) return Error.FileError;
         switch (kind) {
-            .code => try codes.append(scratch, try readCode(&r, keep, scratch)),
+            .code => try codes.append(scratch, try readCode(&r, @intCast(start + length), keep, scratch)),
             .objects => objects_at = start,
             .top_level => {
                 const n = try r.int(u32);
@@ -503,6 +541,7 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
         if (objects_end < objects_made or objects_end > object_count) return Error.FileError;
         if (codes_end < codes_filled or codes_end > codes.items.len) return Error.FileError;
         try readObjects(ev, &r, codes.items, &held, objects_made, objects_end, scratch);
+        const objects_before = objects_made;
         objects_made = objects_end;
         const objects = held.items()[0..objects_made];
         for (codes.items[codes_filled..codes_end]) |pending| {
@@ -513,8 +552,10 @@ pub fn load(ev: *Evaluator, bytes: []const u8) Error!void {
             if (pending.name != NONE) pending.code.name = try stringAt(objects, pending.name, keep);
             if (pending.file != NONE) pending.code.source_file = try stringAt(objects, pending.file, keep);
             try ev.registerCode(pending.code);
+            if (pending.native) |saved| try loadNative(ev, pending.code, saved, objects, scratch);
         }
         codes_filled = codes_end;
+        for (objects[objects_before..]) |made| function.adoptNativeCode(made);
         if (number >= codes_filled) return Error.FileError;
         const fn_v = try function.allocCompiled(ev.heap, codes.items[number].code, &.{});
         try held.push(fn_v);
@@ -533,7 +574,42 @@ fn objectAt(objects: []const Value, i: u32) Error!Value {
     return objects[i];
 }
 
-fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Error!PendingCode {
+fn loadNative(ev: *Evaluator, code: *Code, saved: PendingNative, objects: []const Value, scratch: std.mem.Allocator) Error!void {
+    for (saved.relocs) |*reloc| {
+        if (reloc.kind == .constant) continue;
+        const operand = try objectAt(objects, @intCast(reloc.operand));
+        reloc.operand = operand.raw;
+    }
+    try compiler.loadSavedNativeCode(ev, code, .{
+        .key = saved.key,
+        .bytes = saved.bytes,
+        .relocs = saved.relocs,
+        .sites = saved.sites,
+        .file = if (saved.file == NONE) null else try stringAt(objects, saved.file, scratch),
+    });
+}
+
+/// The machine code at the end of a code section ending at `end`, or
+/// null when there is none.
+fn readNative(r: *Reader, end: usize, scratch: std.mem.Allocator) Error!?PendingNative {
+    if (r.at >= end) return null;
+    const key = try r.int(u32);
+    if (key == 0) return null;
+    const len = try r.int(u32);
+    const reloc_count = try r.int(u32);
+    const site_count = try r.int(u32);
+    const file = try r.int(u32);
+    if (r.at + len > end) return Error.FileError;
+    const bytes = r.bytes[r.at..][0..len];
+    r.at += len;
+    const relocs = try scratch.alloc(bytecode.NativeReloc, reloc_count);
+    for (relocs) |*reloc| reloc.* = .{ .at = try r.int(u32), .kind = @fromBackingInt(@as(u8, @truncate(try r.int(u32)))), .operand = try r.int(u32) };
+    const sites = try scratch.alloc(bytecode.NativeSite, site_count);
+    for (sites) |*site| site.* = .{ .offset = try r.int(u32), .line = try r.int(u32), .column = try r.int(u32), .frame = try r.int(u32) };
+    return .{ .key = key, .bytes = bytes, .relocs = relocs, .sites = sites, .file = file };
+}
+
+fn readCode(r: *Reader, end: usize, keep: std.mem.Allocator, scratch: std.mem.Allocator) Error!PendingCode {
     const name = try r.int(u32);
     const required = try r.int(u32);
     const optional = try r.int(u32);
@@ -565,6 +641,7 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
     for (positions) |*pos| pos.* = .{ .pc = try r.int(u32), .line = try r.int(u32), .column = try r.int(u32) };
     const function_slots = try keep.alloc(u32, function_slot_count);
     for (function_slots) |*slot| slot.* = try r.int(u32);
+    const saved_native = try readNative(r, end, scratch);
 
     const constants = try keep.alloc(Value, constant_count);
     @memset(constants, value.NIL);
@@ -589,7 +666,7 @@ fn readCode(r: *Reader, keep: std.mem.Allocator, scratch: std.mem.Allocator) Err
         .function_slots = function_slots,
         .caches = caches,
     };
-    return .{ .code = code, .constants = constant_indices, .slot_names = slot_indices, .slot_values = slot_names, .name = name, .file = file };
+    return .{ .code = code, .constants = constant_indices, .slot_names = slot_indices, .slot_values = slot_names, .name = name, .file = file, .native = saved_native };
 }
 
 /// Make the objects numbered `from` up to `to` into the first slots of

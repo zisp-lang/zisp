@@ -141,12 +141,25 @@ pub fn allocCompiled(h: *heap.Heap, code: *const bytecode.Code, env: []const Val
         .name = code.name,
         .payload = .{ .compiled = .{ .code = code, .env_len = @intCast(env.len) } },
     };
-    if (code.native != 0 and env.len == 0 and code.optional == 0 and !code.takes_extra) {
+    setNativeEntry(obj);
+    @memcpy(obj.closedOver(), held.items());
+    return Value.fromHeapAddr(@intFromPtr(obj));
+}
+
+/// Let native callers enter `obj` directly when its code has machine
+/// code they can call.
+fn setNativeEntry(obj: *HeapFunction) void {
+    const code = obj.payload.compiled.code;
+    if (code.native != 0 and obj.payload.compiled.env_len == 0 and code.optional == 0 and !code.takes_extra) {
         obj.native_entry = code.native;
         obj.native_arity = code.required;
     }
-    @memcpy(obj.closedOver(), held.items());
-    return Value.fromHeapAddr(@intFromPtr(obj));
+}
+
+/// When `v` is a compiled function whose code was given machine code
+/// after `v` was made, let native callers enter it directly.
+pub fn adoptNativeCode(v: Value) void {
+    if (isCompiled(v)) setNativeEntry(asFunction(v));
 }
 
 /// Bumped whenever what a global function name refers to may have

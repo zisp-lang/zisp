@@ -8,6 +8,7 @@ const native = @import("native.zig");
 const Reg = x.Reg;
 const Allocator = std.mem.Allocator;
 const offsets = native.offsets;
+const Ref = native.Ref;
 
 const context: Reg = .rbx;
 const frame: Reg = .r12;
@@ -72,6 +73,7 @@ pub const Assembler = struct {
     /// Branches, by where each starts and how long it is, whose last
     /// four bytes are the offset to their label.
     fixups: std.ArrayListUnmanaged(Fixup) = .empty,
+    relocs: std.ArrayListUnmanaged(native.Reloc) = .empty,
 
     const Fixup = struct { at: u32, len: u8, label: u32 };
 
@@ -114,6 +116,18 @@ pub const Assembler = struct {
             std.mem.writeInt(i32, bytes[f.at + f.len - 4 ..][0..4], offset, .little);
         }
         return bytes;
+    }
+
+    /// The words a loader has to patch.
+    pub fn relocations(self: *const Assembler) []const native.Reloc {
+        return self.relocs.items;
+    }
+
+    /// Put `ref`'s word in `dst`, as the last eight bytes of the
+    /// instruction, where a loader can patch it.
+    fn movRef(self: *Assembler, dst: Reg, ref: Ref) !void {
+        try self.code.movImm64(dst, ref.bits);
+        try self.relocs.append(self.code.allocator, .{ .at = self.here() - 8, .kind = ref.kind, .operand = ref.operand });
     }
 
     fn movImm(self: *Assembler, dst: Reg, bits: u64) !void {
@@ -173,8 +187,12 @@ pub const Assembler = struct {
         try self.code.store(slotMem(slot), phys(src));
     }
 
-    pub fn loadAbs(self: *Assembler, dst: u8, address: usize) !void {
-        try self.movImm(phys(dst), address);
+    pub fn immRef(self: *Assembler, dst: u8, ref: Ref) !void {
+        try self.movRef(phys(dst), ref);
+    }
+
+    pub fn loadAbs(self: *Assembler, dst: u8, address: Ref) !void {
+        try self.movRef(phys(dst), address);
         try self.code.load(phys(dst), .{ .base = phys(dst) });
     }
 
@@ -272,8 +290,8 @@ pub const Assembler = struct {
     /// takes `argc` arguments, which are in the slots from `slot`, or go
     /// to `slow`. A tail call moves the arguments to the frame's first
     /// slots and jumps, so the callee's frame replaces this one.
-    pub fn callGlobal(self: *Assembler, cell: usize, argc: u32, slot: u32, slow: u32, tail: ?native.Retarget) !void {
-        try self.movImm(.rax, cell);
+    pub fn callGlobal(self: *Assembler, cell: Ref, argc: u32, slot: u32, slow: u32, tail: ?native.Retarget) !void {
+        try self.movRef(.rax, cell);
         try self.code.load(.rax, .{ .base = .rax });
         try self.code.mov(.r11, .rax);
         try self.code.aluImm(.@"and", .r11, 7);
@@ -340,11 +358,11 @@ pub const Assembler = struct {
     /// Call the function in `symbol`'s cell through the runtime, with
     /// the arguments in the slots from `slot`. The slot before them,
     /// which a direct call puts the callee in, gets NIL.
-    pub fn callSlow(self: *Assembler, symbol: u64, argc: u32, slot: u32, multiple: bool) !void {
+    pub fn callSlow(self: *Assembler, symbol: Ref, argc: u32, slot: u32, multiple: bool) !void {
         try self.code.store(slotMem(slot - 1), nil);
         try self.noteFrame();
         try self.code.mov(.rdi, context);
-        try self.movImm(.rsi, symbol);
+        try self.movRef(.rsi, symbol);
         try self.code.lea(.rdx, slotMem(slot));
         try self.movImm(.rcx, argc);
         try self.movImm(.r8, @intFromBool(multiple));

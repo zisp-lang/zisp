@@ -31,6 +31,7 @@ const Fixture = struct {
         fx.ev = Evaluator.init(allocator, &fx.heap, &fx.interner);
         fx.ev.out = &fx.aw.writer;
         fx.ev.io = std.testing.io;
+        errdefer fx.deinit(allocator);
         try zisp.eval.registerStandardSpecialForms(&fx.ev);
         if (image) |path| {
             try zisp.builtins.registerNatives(&fx.ev);
@@ -194,4 +195,87 @@ test "the same session saved twice gives the same bytes" {
     defer testing.allocator.free(second);
     try testing.expect(std.mem.startsWith(u8, first, "ZISPIMG"));
     try testing.expectEqualSlices(u8, first, second);
+}
+
+const native_session =
+    \\(defun image-native-tak (x y z)
+    \\  (if (not (< y x))
+    \\      z
+    \\      (image-native-tak (image-native-tak (1- x) y z) (image-native-tak (1- y) z x) (image-native-tak (1- z) x y))))
+    \\(let ((ext:*native-code* t)) (compile 'image-native-tak))
+;
+
+const native_file_source =
+    \\(eval-when (:compile-toplevel) (setq ext:*native-code* t))
+    \\(defun image-native-bottom (n) (if (< n 1) (error "Reached the bottom.") n))
+    \\(defun image-native-descend (n)
+    \\  (1+ (image-native-bottom (1- n))))
+;
+
+/// Save a session holding machine code to `path`: one function compiled
+/// at the prompt and two a fasl of `native.lisp` in `tmp` loaded.
+fn saveNativeSession(tmp: *std.testing.TmpDir, path: []const u8) !void {
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "native.lisp", .data = native_file_source });
+    const fx = try Fixture.init(testing.allocator, null);
+    defer fx.deinit(testing.allocator);
+    _ = try fx.evalStr(native_session);
+    const form = try std.fmt.allocPrint(testing.allocator, "(load (compile-file \".zig-cache/tmp/{s}/native.lisp\")) (ext:save-image \"{s}\")", .{ tmp.sub_path, path });
+    defer testing.allocator.free(form);
+    try testing.expect((try fx.evalStr(form)).equalsRaw(value.T));
+}
+
+test "an image holding machine code runs it" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/native.zimg", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    try saveNativeSession(&tmp, path);
+
+    const fx = try Fixture.init(testing.allocator, path);
+    defer fx.deinit(testing.allocator);
+    try testing.expect((try fx.evalStr(
+        \\(and (cl::%native-function-p #'image-native-tak) (eql (image-native-tak 18 12 6) 7))
+    )).equalsRaw(value.T));
+}
+
+test "a backtrace through machine code an image holds gives the place each call was written" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/native.zimg", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    try saveNativeSession(&tmp, path);
+
+    const fx = try Fixture.init(testing.allocator, path);
+    defer fx.deinit(testing.allocator);
+    try testing.expect((try fx.evalStr(
+        \\(let ((frame (first (block captured
+        \\                      (let ((*debugger-hook* (lambda (condition hook)
+        \\                                               (declare (ignore condition hook))
+        \\                                               (return-from captured (backtrace)))))
+        \\                        (image-native-descend 1))))))
+        \\  (and (cl::%native-function-p #'image-native-descend)
+        \\       (equal (first frame) "IMAGE-NATIVE-BOTTOM")
+        \\       (equal (rest (second frame)) '(4 7))))
+    )).equalsRaw(value.T));
+}
+
+test "an image whose machine code runs past its code section is refused" {
+    if (!zisp.compiler.executable_memory.supported) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/native.zimg", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    try saveNativeSession(&tmp, path);
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "native.zimg", testing.allocator, .unlimited);
+    defer testing.allocator.free(bytes);
+    var key: [4]u8 = undefined;
+    std.mem.writeInt(u32, &key, zisp.compiler.native.saved_key, .little);
+    const found = std.mem.indexOf(u8, bytes, &key).?;
+    const file_length = std.mem.readInt(u32, bytes[found + 12 ..][0..4], .little);
+    std.mem.writeInt(u32, bytes[found + 16 + file_length ..][0..4], 0x7FFFFFFF, .little);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "native.zimg", .data = bytes });
+
+    try testing.expectError(error.FileError, Fixture.init(testing.allocator, path));
 }

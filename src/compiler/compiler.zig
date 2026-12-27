@@ -74,10 +74,43 @@ fn attachNativeCode(ev: *Evaluator, code: *bytecode.Code, loaded: native.Loaded)
         kept.line = @intCast(pos.line);
         kept.column = @intCast(pos.column);
     }
+    try installNativeCode(ev, code, loaded.address, loaded.len, sites, try allocator.dupe(bytecode.NativeReloc, loaded.relocs));
+}
+
+fn installNativeCode(ev: *Evaluator, code: *bytecode.Code, address: usize, len: usize, sites: []const bytecode.NativeSite, relocs: []const bytecode.NativeReloc) Error!void {
     code.native_sites = sites;
-    code.native_len = loaded.len;
-    code.native = loaded.address;
+    code.native_relocs = relocs;
+    code.native_len = len;
+    code.native = address;
     try ev.registerNativeCode(code);
+}
+
+/// Machine code a fasl or an image saved, with the symbols its
+/// relocations name already this session's.
+pub const SavedNative = struct {
+    key: u32,
+    bytes: []const u8,
+    relocs: []const bytecode.NativeReloc,
+    sites: []const bytecode.NativeSite,
+    file: ?[]const u8,
+};
+
+/// Give `code`, whose constants are filled in, the machine code saved
+/// with it, when this build can run it.
+pub fn loadSavedNativeCode(ev: *Evaluator, code: *bytecode.Code, saved: SavedNative) Error!void {
+    const address = try native.loadSaved(ev.allocator, saved.key, saved.bytes, saved.relocs, code.constants) orelse return;
+    const allocator = ev.heap.allocator;
+    if (saved.file) |file| code.native_file = try allocator.dupe(u8, file);
+    try installNativeCode(ev, code, address, saved.bytes.len, try allocator.dupe(bytecode.NativeSite, saved.sites), try allocator.dupe(bytecode.NativeReloc, saved.relocs));
+}
+
+/// The machine code of `code` as a fasl or an image saves it: the words
+/// its relocations name are zero.
+pub fn savedNativeBytes(allocator: std.mem.Allocator, code: *const bytecode.Code) Error![]u8 {
+    const live: [*]const u8 = @ptrFromInt(code.native);
+    const bytes = try allocator.dupe(u8, live[0..code.native_len]);
+    for (code.native_relocs) |reloc| @memset(bytes[reloc.at..][0..8], 0);
+    return bytes;
 }
 
 /// The name of the variable that says whether `compile` makes machine

@@ -95,3 +95,45 @@ test "the native backend makes no code for a target it has no assembler for" {
     try corpusMachineCode(fx, .riscv64, &made);
     try testing.expectEqual(@as(usize, 0), made.get("NATIVE-TAK").?);
 }
+
+const native = zisp.compiler.native;
+const Reloc = native.Reloc;
+
+test "relocating machine code puts a symbol, its function cell and a constant slot's address in the words named" {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    const sym = try fx.interner.intern("RELOCATED");
+    const constants = [_]Value{ value.NIL, value.T };
+    var bytes: [24]u8 = @splat(0);
+    const relocs = [_]Reloc{
+        .{ .at = 0, .kind = .symbol, .operand = sym.raw },
+        .{ .at = 8, .kind = .cell, .operand = sym.raw },
+        .{ .at = 16, .kind = .constant, .operand = 1 },
+    };
+
+    try native.relocate(&bytes, &relocs, &constants);
+
+    try testing.expectEqual(sym.raw, std.mem.readInt(u64, bytes[0..8], .little));
+    try testing.expectEqual(@as(u64, @intFromPtr(&symbol_mod.symbol(sym).function_cell)), std.mem.readInt(u64, bytes[8..16], .little));
+    try testing.expectEqual(@as(u64, @intFromPtr(&constants[1])), std.mem.readInt(u64, bytes[16..24], .little));
+}
+
+test "relocating machine code refuses a word past its end, a constant it lacks, a cell of no symbol and a kind it does not know" {
+    const constants = [_]Value{value.NIL};
+    var bytes: [8]u8 = @splat(0);
+    const broken = [_]Reloc{
+        .{ .at = 4, .kind = .constant, .operand = 0 },
+        .{ .at = 0, .kind = .constant, .operand = 1 },
+        .{ .at = 0, .kind = .cell, .operand = value.Value.fromFixnum(3).raw },
+        .{ .at = 0, .kind = @fromBackingInt(9), .operand = 0 },
+    };
+    for (broken) |reloc| try testing.expectError(error.InvalidReloc, native.relocate(&bytes, &.{reloc}, &constants));
+}
+
+test "machine code saved under another key, or with a relocation it cannot make, is not loaded" {
+    const constants = [_]Value{value.NIL};
+    const bytes: [8]u8 = @splat(0);
+    try testing.expectEqual(@as(?usize, null), try native.loadSaved(testing.allocator, native.saved_key ^ 2, &bytes, &.{}, &constants));
+    const broken = [_]Reloc{.{ .at = 0, .kind = .constant, .operand = 1 }};
+    try testing.expectEqual(@as(?usize, null), try native.loadSaved(testing.allocator, native.saved_key, &bytes, &broken, &constants));
+}

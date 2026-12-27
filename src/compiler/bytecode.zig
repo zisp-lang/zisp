@@ -242,6 +242,18 @@ pub const Position = struct { pc: u32, line: u32, column: u32 };
 /// means no position was recorded.
 pub const NativeSite = struct { offset: u32, line: u32, column: u32, frame: u32 };
 
+/// A word at `at` in machine code that holds an address of this
+/// session: a symbol, the function cell of a symbol, or the constant
+/// slot numbered `operand`. For a symbol or a cell, `operand` is the
+/// symbol.
+pub const NativeReloc = struct {
+    at: u32,
+    kind: Kind,
+    operand: u64,
+
+    pub const Kind = enum(u8) { symbol = 1, cell = 2, constant = 3, _ };
+};
+
 /// One compiled function body: the instructions, the constants they
 /// refer to, and what a call to it binds.
 pub const Code = struct {
@@ -281,6 +293,7 @@ pub const Code = struct {
     native_len: usize = 0,
     /// The calls the machine code makes to global functions, in order.
     native_sites: []const NativeSite = &.{},
+    native_relocs: []const NativeReloc = &.{},
     native_file: ?[]const u8 = null,
 
     pub fn positional(self: *const Code) u32 {

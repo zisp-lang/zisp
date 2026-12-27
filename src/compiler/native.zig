@@ -98,7 +98,52 @@ pub fn compile(arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?
     if (!executable_memory.supported) return null;
     const made = try machineCode(builtin.cpu.arch, arena, f, code) orelse return null;
     const region = executable_memory.load(made.bytes) catch return null;
-    return .{ .address = @intFromPtr(region.bytes.ptr), .len = made.bytes.len, .sites = made.sites };
+    return .{ .address = @intFromPtr(region.bytes.ptr), .len = made.bytes.len, .sites = made.sites, .relocs = made.relocs };
+}
+
+/// Identifies the machine code this build makes and the runtime it
+/// expects. Saved machine code is loaded only by a build with the same
+/// key, and 0 marks code saved without any.
+pub const saved_key: u32 = blk: {
+    @setEvalBranchQuota(10_000_000);
+    var hash = std.hash.Fnv1a_32.init();
+    hash.update(@tagName(builtin.cpu.arch));
+    hash.update(@embedFile("native.zig"));
+    hash.update(@embedFile("native_aarch64.zig"));
+    hash.update(@embedFile("native_x86_64.zig"));
+    for ([_]u64{ @sizeOf(Context), offsets.function_entry, offsets.function_arity, offsets.heap_tag, offsets.function_type, stack_exhausted }) |n| {
+        hash.update(std.mem.asBytes(&n));
+    }
+    break :blk hash.final() | 1;
+};
+
+/// Put this session's addresses in the words of `bytes` that `relocs`
+/// name, for code whose constants are in `constants`.
+pub fn relocate(bytes: []u8, relocs: []const Reloc, constants: []const Value) error{InvalidReloc}!void {
+    for (relocs) |reloc| {
+        if (@as(usize, reloc.at) + 8 > bytes.len) return error.InvalidReloc;
+        const operand: Value = .{ .raw = reloc.operand };
+        if (reloc.kind != .constant and !operand.isSymbol()) return error.InvalidReloc;
+        const word: u64 = switch (reloc.kind) {
+            .symbol => reloc.operand,
+            .cell => @intFromPtr(&symbol_mod.symbol(operand).function_cell),
+            .constant => if (reloc.operand < constants.len) @intFromPtr(&constants[@intCast(reloc.operand)]) else return error.InvalidReloc,
+            _ => return error.InvalidReloc,
+        };
+        std.mem.writeInt(u64, bytes[reloc.at..][0..8], word, .little);
+    }
+}
+
+/// Load machine code saved under `key`, with its symbols in `relocs`
+/// already this session's, or return null when this build cannot run
+/// it.
+pub fn loadSaved(allocator: Allocator, key: u32, bytes: []const u8, relocs: []const Reloc, constants: []const Value) !?usize {
+    if (!executable_memory.supported or key != saved_key) return null;
+    const copy = try allocator.dupe(u8, bytes);
+    defer allocator.free(copy);
+    relocate(copy, relocs, constants) catch return null;
+    const region = executable_memory.load(copy) catch return null;
+    return @intFromPtr(region.bytes.ptr);
 }
 
 /// A call to a global function that returns to `offset` in the code,
@@ -106,9 +151,15 @@ pub fn compile(arena: Allocator, f: *ir.Function, code: *const bytecode.Code) !?
 /// caller's.
 pub const Site = struct { offset: u32, form: Value, frame: u32 };
 
-pub const MachineCode = struct { bytes: []const u8, sites: []const Site };
+pub const Reloc = bytecode.NativeReloc;
 
-pub const Loaded = struct { address: usize, len: usize, sites: []const Site };
+/// A word of this session the code holds, which `relocate` puts back
+/// in code saved by another session.
+pub const Ref = struct { kind: Reloc.Kind, operand: u64, bits: u64 };
+
+pub const MachineCode = struct { bytes: []const u8, sites: []const Site, relocs: []const Reloc };
+
+pub const Loaded = struct { address: usize, len: usize, sites: []const Site, relocs: []const Reloc };
 
 /// The labels of a tail call's detour through `retarget`, out of line.
 pub const Retarget = struct { entered: u32, replaced: u32 };
@@ -288,7 +339,7 @@ const Plan = struct {
                 if (inst.result != NONE and !wordRepr(f.values.items[inst.result].repr)) return false;
                 switch (inst.op) {
                     .param => if (inst.a >= self.positional) return false,
-                    .@"const" => if (constantAddress(self.code, inst.k) == null and !immediate(inst.k)) return false,
+                    .@"const" => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
                     .copy, .box_bool, .save_state, .jump, .branch, .@"return" => {},
                     .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal, .eq, .not => {},
                     .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => {},
@@ -660,11 +711,11 @@ fn immediate(v: Value) bool {
     };
 }
 
-/// The address of the constant slot of `code` holding `k`, which the
+/// The number of the constant slot of `code` holding `k`, which the
 /// collector updates when it moves `k`.
-fn constantAddress(code: *const bytecode.Code, k: Value) ?usize {
-    for (code.constants) |*c| {
-        if (c.raw == k.raw) return @intFromPtr(c);
+fn constantIndex(code: *const bytecode.Code, k: Value) ?usize {
+    for (code.constants, 0..) |c, i| {
+        if (c.raw == k.raw) return i;
     }
     return null;
 }
@@ -782,7 +833,8 @@ fn Lowering(comptime A: type) type {
             try self.asm_.fail(stack_exhausted);
             try self.asm_.bind(self.epilogue);
             try self.asm_.epilogue();
-            return .{ .bytes = try self.asm_.finish(), .sites = self.sites.items };
+            const bytes = try self.asm_.finish();
+            return .{ .bytes = bytes, .sites = self.sites.items, .relocs = self.asm_.relocations() };
         }
 
         fn setup(self: *Self) !void {
@@ -905,10 +957,13 @@ fn Lowering(comptime A: type) type {
                 .param, .save_state => {},
                 .@"const" => {
                     const r = self.target(inst.result);
-                    if (immediate(inst.k)) {
+                    if (inst.k.isSymbol()) {
+                        try self.asm_.immRef(r, .{ .kind = .symbol, .operand = inst.k.raw, .bits = inst.k.raw });
+                    } else if (immediate(inst.k)) {
                         try self.asm_.imm(r, inst.k.raw);
                     } else {
-                        try self.asm_.loadAbs(r, constantAddress(self.plan.code, inst.k).?);
+                        const k = constantIndex(self.plan.code, inst.k).?;
+                        try self.asm_.loadAbs(r, .{ .kind = .constant, .operand = k, .bits = @intFromPtr(&self.plan.code.constants[k]) });
                     }
                     try self.keep(inst.result, r);
                 },
@@ -1030,7 +1085,7 @@ fn Lowering(comptime A: type) type {
                 detour = .{ .entered = try self.asm_.newLabel(), .replaced = try self.asm_.newLabel() };
                 try self.stubs.append(self.plan.arena, .{ .retarget = .{ .labels = detour.?, .argc = argc, .slot = slot } });
             }
-            try self.asm_.callGlobal(@intFromPtr(&sym.function_cell), argc, slot, slow, detour);
+            try self.asm_.callGlobal(.{ .kind = .cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.function_cell) }, argc, slot, slow, detour);
             if (!tail) {
                 try self.sites.append(self.plan.arena, .{ .offset = self.asm_.position(), .form = inst.form, .frame = slot + 1 });
                 try self.asm_.returnedFrom(slot);
@@ -1120,7 +1175,7 @@ fn Lowering(comptime A: type) type {
                 },
                 .call_slow => |cs| {
                     try self.asm_.bind(cs.label);
-                    try self.asm_.callSlow(cs.symbol.raw, cs.argc, self.argSlot() + 1, cs.multiple);
+                    try self.asm_.callSlow(.{ .kind = .symbol, .operand = cs.symbol.raw, .bits = cs.symbol.raw }, cs.argc, self.argSlot() + 1, cs.multiple);
                     try self.asm_.jump(cs.done);
                 },
                 .primary => |pr| {
