@@ -258,6 +258,27 @@ test "an executable saved without a toplevel function takes the options zisp tak
     try testing.expectEqualStrings("12\nzisp 0.0.1\n* 12\n* \n", outcome.stdout);
 }
 
+test "an image saved from a file that --load loads holds no load pathname" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const dir = try tmpPath(&tmp, &path_buf);
+    const outcome = try shell(
+        "echo '(ext:save-image \"'\"$1\"'/stock\" :executable t)' > \"$1/save.lisp\" && " ++
+            "\"$0\" -q --batch --load \"$1/save.lisp\" && " ++
+            "\"$1/stock\" -q --batch --eval '(list *load-pathname* *load-truename*)'",
+        dir,
+    );
+    defer outcome.deinit();
+    try testing.expectEqualStrings("(NIL NIL)\n", outcome.stdout);
+}
+
+test "the installed zisp starts with the standard functions compiled" {
+    const outcome = try shell("\"$0\" -q --batch --eval \"(typep #'nconc 'compiled-function)\"", "");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("T\n", outcome.stdout);
+}
+
 test "an executable saved from an executable holds one copy of the runtime" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -238,10 +238,12 @@ fn narrow(e: anyerror) std.mem.Allocator.Error {
 
 fn pushCell(marker: *mark_mod.Marker, cell: [*]align(gc_mod.ALIGNMENT) u8) anyerror!void {
     try marker.pushSlots(Value.fromConsAddr(@intFromPtr(cell)));
+    try marker.run();
 }
 
 fn pushObject(marker: *mark_mod.Marker, payload: [*]align(gc_mod.ALIGNMENT) u8) anyerror!void {
     try marker.pushSlots(Value.fromHeapAddr(@intFromPtr(payload)));
+    try marker.run();
 }
 
 /// How long the collection that began at `started` took, on the

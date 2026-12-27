@@ -79,6 +79,8 @@ const session =
     \\  (let ((count n)) (flet ((bump () (setq count (+ count 1)))) (bump) (car count))))
     \\(compile 'image-test-counter)
     \\(defun image-test-stepped (x) (+ x 1))
+    \\(defparameter *image-test-synonym* (make-synonym-stream '*terminal-io*))
+    \\(defparameter *image-test-string* (make-string-input-stream "bolts"))
 ;
 
 fn saveSession(path: []const u8) !void {
@@ -132,6 +134,21 @@ test "an image of a session starts a session where its definitions work" {
         \\(step (list (write-to-string 5) (image-test-stepped 2)))
         \\(equal (reverse *image-test-shown*)
         \\       '((list (write-to-string 5) (image-test-stepped 2)) (write-to-string 5) (image-test-stepped 2) (+ x 1)))
+    )).equalsRaw(value.T));
+}
+
+test "an image brings back composite streams open and string streams closed" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/session.zimg", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    try saveSession(path);
+
+    const fx = try Fixture.init(testing.allocator, path);
+    defer fx.deinit(testing.allocator);
+    try testing.expect((try fx.evalStr(
+        \\(equal (list (open-stream-p *standard-input*) (open-stream-p *image-test-synonym*) (open-stream-p *image-test-string*))
+        \\       '(t t nil))
     )).equalsRaw(value.T));
 }
 

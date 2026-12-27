@@ -284,8 +284,10 @@ pub fn loadPath(ev: *Evaluator, path: []const u8) Error!void {
     const truename = truenameOf(ev, io, path) catch return pathnames.fileFailure(ev, try ev.heap.allocString(path));
     defer ev.allocator.free(truename);
 
-    var bindings = try PathVarBindings.bind(ev, "*LOAD-PATHNAME*", "*LOAD-TRUENAME*", path, truename);
-    defer bindings.restore();
+    const mark = ev.dynamicMark();
+    defer ev.unwindSpecials(mark);
+    try ev.bindSpecial(try ev.interner.intern("*LOAD-PATHNAME*"), try pathnames.parsed(ev, path));
+    try ev.bindSpecial(try ev.interner.intern("*LOAD-TRUENAME*"), try pathnames.parsed(ev, truename));
     try loadFile(ev, path, truename, false, .utf8);
 }
 
@@ -398,45 +400,6 @@ fn fileWriteDateFn(p: *anyopaque, args: []const Value) Error!Value {
     const seconds: i64 = @intCast(@divFloor(mtime.nanoseconds, std.time.ns_per_s));
     return Value.fromFixnum(seconds + UNIX_EPOCH_UNIVERSAL_TIME);
 }
-
-/// The previous contents of the two variables `load` rebinds. A nested
-/// `load` collects while these are out of their symbols' cells, so they
-/// are pinned rather than held in the struct alone.
-const PathVarBindings = struct {
-    ev: *Evaluator,
-    pathname_sym: Value,
-    truename_sym: Value,
-    pin_mark: usize,
-
-    fn bind(
-        ev: *Evaluator,
-        pathname_var: []const u8,
-        truename_var: []const u8,
-        path: []const u8,
-        truename: []const u8,
-    ) Error!PathVarBindings {
-        const p_sym = try ev.interner.intern(pathname_var);
-        const t_sym = try ev.interner.intern(truename_var);
-        const saved = PathVarBindings{
-            .ev = ev,
-            .pathname_sym = p_sym,
-            .truename_sym = t_sym,
-            .pin_mark = ev.pinMark(),
-        };
-        try ev.pin(symbol_mod.symbol(p_sym).value_cell);
-        try ev.pin(symbol_mod.symbol(t_sym).value_cell);
-        symbol_mod.symbol(p_sym).value_cell = try pathnames.parsed(ev, path);
-        symbol_mod.symbol(t_sym).value_cell = try pathnames.parsed(ev, truename);
-        return saved;
-    }
-
-    fn restore(self: *PathVarBindings) void {
-        const pins = self.ev.pinned.items;
-        symbol_mod.symbol(self.pathname_sym).value_cell = pins[self.pin_mark];
-        symbol_mod.symbol(self.truename_sym).value_cell = pins[self.pin_mark + 1];
-        self.ev.unpinTo(self.pin_mark);
-    }
-};
 
 /// Read and evaluate every form in `source`, discarding the values.
 pub fn evalSource(ev: *Evaluator, source: []const u8) Error!void {

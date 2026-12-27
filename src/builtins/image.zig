@@ -1132,9 +1132,11 @@ fn makeObjects(l: *Loader, held: anytype) Error!void {
                 var st = streams.emptyStream(kind, direction);
                 st.element = element;
                 st.external_format = format;
-                // A console stream talks to this session's terminal, and
-                // any other comes back closed.
-                st.is_open = kind == .console;
+                // A file or string stream comes back closed.
+                st.is_open = switch (kind) {
+                    .file, .string, .pretty => false,
+                    .console, .two_way, .broadcast, .synonym, .concatenated, .echo => true,
+                };
                 break :blk try ev.heap.allocStream(st);
             },
             .random_state => blk: {

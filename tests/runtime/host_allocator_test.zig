@@ -92,3 +92,19 @@ test "a host allocator that runs out at any point in booting fails the session a
         try testing.expectEqual(@as(usize, 0), counting.live_bytes);
     }
 }
+
+test "a session that keeps every cons it makes peaks at no more than four times the conses' bytes above a session that keeps none" {
+    const kept_conses = 400000;
+    var idle: CountingHeap = .{};
+    var idle_output = std.Io.Writer.Allocating.init(testing.allocator);
+    defer idle_output.deinit();
+    try evaluate(idle.host().allocator(), "(defvar *kept* nil) (length *kept*)", &idle_output);
+
+    var keeping: CountingHeap = .{};
+    var output = std.Io.Writer.Allocating.init(testing.allocator);
+    defer output.deinit();
+    try evaluate(keeping.host().allocator(), std.fmt.comptimePrint("(defvar *kept* nil) (dotimes (i {d}) (push (cons 1 2) *kept*)) (length *kept*)", .{kept_conses}), &output);
+
+    try testing.expectEqualStrings(std.fmt.comptimePrint("*KEPT*\nNIL\n{d}\n", .{kept_conses}), output.written());
+    try testing.expect(keeping.peak_bytes - idle.peak_bytes < 4 * kept_conses * zisp.gc.CONS_BYTES);
+}
