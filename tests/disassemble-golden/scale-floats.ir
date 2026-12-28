@@ -1,0 +1,43 @@
+B0:
+  %0 = param 0 : val single_float_array  ; OUT
+  %1 = check_type (SIMPLE-ARRAY SINGLE-FLOAT (*)), %0 : val single_float_array
+  %2 = param 1 : val single_float_array  ; IN
+  %3 = check_type (SIMPLE-ARRAY SINGLE-FLOAT (*)), %2 : val single_float_array
+  %4 = param 2 : val single_float  ; FACTOR
+  %5 = check_type SINGLE-FLOAT, %4 : val single_float
+  %6 = call_global LENGTH, %2, single : val unknown
+  %7 = const 0 : val fixnum[0,0]
+  %9 = copy %7 : val fixnum[0,0]  ; I
+  %10 = copy %6 : val unknown
+  jump B1
+
+B1:
+  %11 = phi [B0: %9] [B4: %27] : val fixnum  ; I
+  %12 = greater_equal %11, %10 : bool
+  branch %12, B2, B3
+
+B2:
+  jump B5
+
+B3:
+  jump B4
+
+B4:
+  %13 = copy %0 : val single_float_array
+  %14 = copy %11 : val fixnum
+  %15 = call_global AREF, %2, %11, single : val unknown
+  %16 = check_type SINGLE-FLOAT, %15 : val single_float
+  %17 = unbox_sf %16 : sf single_float
+  %18 = unbox_sf %4 : sf single_float
+  %19 = sf_mul %17, %18 : sf single_float
+  %23 = copy %19 : sf unknown
+  %29 = box_sf %23 : val single_float
+  %24 = call_global %SET-AREF, %13, %14, %29, single : val unknown
+  %25 = fix_inc %11 : val unknown
+  %26 = check_type FIXNUM, %25 : val fixnum
+  %27 = copy %26 : val fixnum  ; I
+  jump B1
+
+B5:
+  %28 = phi [B2: %11] : val fixnum  ; I
+  return %0

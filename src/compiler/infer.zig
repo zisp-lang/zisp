@@ -34,6 +34,7 @@ pub fn run(converter: *convert.Converter, l: *Lambda) Error!Type {
     var inferrer: Inferrer = .{
         .converter = converter,
         .sym_typep = try ev.interner.intern("TYPEP"),
+        .sym_aref = try ev.interner.intern("AREF"),
         .derived_key = try ev.interner.intern(DERIVED_TYPE_KEY),
         .derive = derivingFunctionTypes(ev),
     };
@@ -64,7 +65,7 @@ fn derivingFunctionTypes(ev: *eval_mod.Evaluator) bool {
 /// The Lisp type specifier for `t`, or NIL when it is unknown.
 pub fn typeSpec(ev: *eval_mod.Evaluator, t: Type) Error!Value {
     return switch (t) {
-        .unknown => value.NIL,
+        .unknown, .single_float_array => value.NIL,
         .single_float => try ev.interner.intern("SINGLE-FLOAT"),
         .fixnum => |r| blk: {
             if (r.lo == Range.all.lo and r.hi == Range.all.hi) break :blk try ev.interner.intern("FIXNUM");
@@ -76,6 +77,7 @@ pub fn typeSpec(ev: *eval_mod.Evaluator, t: Type) Error!Value {
 const Inferrer = struct {
     converter: *convert.Converter,
     sym_typep: Value,
+    sym_aref: Value,
     derived_key: Value,
     derive: bool,
     /// What each block's `return-from`s have handed it so far.
@@ -126,7 +128,12 @@ const Inferrer = struct {
             .global_ref, .function_ref, .interpret => return .unknown,
             .global_set => |set| return self.visit(set.value),
             .call_global => |call| {
-                try self.visitAll(call.args);
+                var first: Type = .unknown;
+                for (call.args, 0..) |arg, i| {
+                    const t = try self.visit(arg);
+                    if (i == 0) first = t;
+                }
+                if (call.sym.equalsRaw(self.sym_aref) and first == .single_float_array) return self.typed(n, .single_float);
                 return self.typeCallResult(n);
             },
             .call => |call| {
@@ -252,8 +259,14 @@ const Inferrer = struct {
         const spec = symbol_mod.plistGet(sym, self.derived_key) orelse return .unknown;
         const t = convert.specType(spec);
         if (t == .unknown) return .unknown;
+        return self.typed(n, t);
+    }
+
+    /// Wrap the call `n` in a `the` of type `t`, which checks it when
+    /// safety is at least 1.
+    fn typed(self: *Inferrer, n: *Node, t: Type) Error!Type {
         const call = try self.converter.node(n.*);
-        n.* = .{ .the_ = .{ .spec = try self.converter.keep(spec), .form = call, .check = self.policy.safety >= 1 } };
+        n.* = .{ .the_ = .{ .spec = try self.converter.keep(try typeSpec(self.converter.ev, t)), .form = call, .check = self.policy.safety >= 1 } };
         return t;
     }
 
@@ -317,7 +330,7 @@ const Inferrer = struct {
                         prim.op = if (is_inc) .add_single_floats else .sub_single_floats;
                         return .single_float;
                     },
-                    .unknown => return .unknown,
+                    .unknown, .single_float_array => return .unknown,
                 }
             },
             .less, .greater, .less_equal, .greater_equal, .num_equal => {

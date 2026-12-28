@@ -273,6 +273,59 @@ pub const Assembler = struct {
         try self.code.lea(d, .{ .base = d, .disp = offsets.cons_tag - 16 });
     }
 
+    /// Branch to `slow` unless `vector` is a vector of rank 1, not
+    /// displaced, whose word holding its rank, in its low `layout_bits`
+    /// bits, is 1, and `index` is a fixnum below its
+    /// length. Leaves the element's address in r15.
+    fn elementAddress(self: *Assembler, vector: u8, index: u8, layout_bits: u6, slow: u32) !void {
+        const v = phys(vector);
+        const untag = -@as(i32, offsets.heap_tag);
+        try self.code.mov(.r15, v);
+        try self.code.aluImm(.@"and", .r15, 7);
+        try self.code.aluImm(.cmp, .r15, offsets.heap_tag);
+        try self.jcc(.ne, slow);
+        try self.code.load(.r15, .{ .base = v, .disp = untag });
+        try self.code.aluImm(.@"and", .r15, 0xff);
+        try self.code.aluImm(.cmp, .r15, offsets.vector_type);
+        try self.jcc(.ne, slow);
+        try self.code.load(.r15, .{ .base = v, .disp = untag + offsets.array_rank });
+        try self.code.shiftImm(.shl, .r15, 0 -% layout_bits);
+        try self.code.shiftImm(.shr, .r15, 0 -% layout_bits);
+        try self.code.aluImm(.cmp, .r15, 1);
+        try self.jcc(.ne, slow);
+        try self.code.load(.r15, .{ .base = v, .disp = untag + offsets.array_displaced_to });
+        try self.code.alu(.cmp, .r15, nil);
+        try self.jcc(.ne, slow);
+        try self.code.testImm(phys(index), 7);
+        try self.jcc(.ne, slow);
+        try self.code.load(.r15, .{ .base = v, .disp = untag + offsets.array_storage_len });
+        try self.code.shiftImm(.shl, .r15, 3);
+        try self.code.alu(.cmp, phys(index), .r15);
+        try self.jcc(.ae, slow);
+        try self.code.load(.r15, .{ .base = v, .disp = untag + offsets.array_storage });
+        try self.code.alu(.add, .r15, phys(index));
+    }
+
+    pub fn vectorRef(self: *Assembler, dst: u8, vector: u8, index: u8, layout: u64, slow: u32) !void {
+        try self.elementAddress(vector, index, layoutBits(layout), slow);
+        try self.code.load(phys(dst), .{ .base = .r15 });
+    }
+
+    pub fn vectorSet(self: *Assembler, vector: u8, index: u8, stored: u8, layout: u64, slow: u32) !void {
+        try self.code.mov(.r15, phys(stored));
+        try self.code.aluImm(.@"and", .r15, 7);
+        try self.code.aluImm(.cmp, .r15, offsets.cons_tag);
+        try self.jcc(.e, slow);
+        try self.code.aluImm(.cmp, .r15, offsets.heap_tag);
+        try self.jcc(.e, slow);
+        try self.elementAddress(vector, index, layoutBits(layout), slow);
+        try self.code.store(.{ .base = .r15 }, phys(stored));
+    }
+
+    fn layoutBits(layout: u64) u6 {
+        return @intCast(64 - @clz(layout));
+    }
+
     pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {
         try self.movRef(.r11, address);
         try self.code.store(.{ .base = .r11 }, phys(src));
@@ -304,6 +357,71 @@ pub const Assembler = struct {
             },
         }
         if (overflow) |label| try self.jcc(.o, label);
+    }
+
+    /// Put the single-float in the high half of `src` in `dst`.
+    fn unboxFloat(self: *Assembler, dst: x.Xmm, src: u8) !void {
+        try self.code.mov(.r10, phys(src));
+        try self.code.shiftImm(.shr, .r10, 32);
+        try self.code.movdToXmm(dst, .r10);
+    }
+
+    /// Set the zero flag when the single-float in the high half of
+    /// `src` is zero, ignoring its sign.
+    fn testFloatZero(self: *Assembler, src: Reg) !void {
+        try self.code.mov(.r15, src);
+        try self.code.shiftImm(.shl, .r15, 1);
+        try self.code.shiftImm(.shr, .r15, 33);
+    }
+
+    /// `dst = a op b` for two single-floats, branching to `slow` when
+    /// the result is infinite or not a number, or a product underflowed
+    /// to zero.
+    pub fn floatArith(self: *Assembler, op: native.Arith, dst: u8, a: u8, b: u8, slow: u32) !void {
+        try self.unboxFloat(.xmm0, a);
+        try self.unboxFloat(.xmm1, b);
+        switch (op) {
+            .add => try self.code.addss(.xmm0, .xmm1),
+            .sub => try self.code.subss(.xmm0, .xmm1),
+            .mul => try self.code.mulss(.xmm0, .xmm1),
+        }
+        try self.code.movdFromXmm(.r10, .xmm0);
+        try self.code.mov(.r15, .r10);
+        try self.code.aluImm(.@"and", .r15, 0x7f800000);
+        try self.code.aluImm(.cmp, .r15, 0x7f800000);
+        try self.jcc(.e, slow);
+        if (op == .mul) {
+            const done = try self.newLabel();
+            try self.code.mov(.r15, .r10);
+            try self.code.shiftImm(.shl, .r15, 33);
+            try self.jcc(.ne, done);
+            try self.testFloatZero(phys(a));
+            try self.jcc(.e, done);
+            try self.testFloatZero(phys(b));
+            try self.jcc(.ne, slow);
+            try self.bind(done);
+        }
+        try self.code.mov(phys(dst), .r10);
+        try self.code.shiftImm(.shl, phys(dst), 32);
+        try self.code.aluImm(.@"or", phys(dst), offsets.single_float_tag);
+    }
+
+    /// `dst = (a c b)` for two single-floats, false when either is not
+    /// a number.
+    pub fn setFloatCmp(self: *Assembler, dst: u8, c: native.Cond, a: u8, b: u8) !void {
+        try self.unboxFloat(.xmm0, a);
+        try self.unboxFloat(.xmm1, b);
+        switch (c) {
+            .lt, .le => try self.code.ucomiss(.xmm1, .xmm0),
+            else => try self.code.ucomiss(.xmm0, .xmm1),
+        }
+        try self.code.mov(phys(dst), nil);
+        try self.code.cmov(switch (c) {
+            .lt, .gt => .a,
+            .le, .ge => .ae,
+            else => .e,
+        }, phys(dst), t);
+        if (c == .eq) try self.code.cmov(.p, phys(dst), nil);
     }
 
     pub fn arithImm(self: *Assembler, op: native.Arith, dst: u8, a: u8, amount: u12, overflow: ?u32) !void {

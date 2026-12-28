@@ -349,7 +349,9 @@ const Plan = struct {
                 switch (inst.op) {
                     .param => if (inst.a >= self.positional) return false,
                     .@"const" => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
-                    .copy, .box_bool, .save_state, .jump, .branch, .@"return" => {},
+                    .copy, .box_bool, .box_sf, .unbox_sf, .save_state, .jump, .branch, .@"return" => {},
+                    .const_sf => {},
+                    .sf_add, .sf_sub, .sf_mul, .sf_less, .sf_greater, .sf_less_equal, .sf_greater_equal, .sf_num_equal => {},
                     .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal, .eq, .not => {},
                     .car, .cdr, .cons, .load_global, .store_global, .load_function => {},
                     .check_type => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
@@ -367,7 +369,7 @@ const Plan = struct {
     }
 
     fn wordRepr(repr: ir.Repr) bool {
-        return repr == .val or repr == .bool;
+        return repr == .val or repr == .bool or repr == .sf;
     }
 
     /// The instruction before `id` in its block that is not erased.
@@ -760,6 +762,7 @@ fn hasSlowPath(f: *const ir.Function, inst: *const ir.Inst) bool {
         .add, .sub, .mul, .inc, .dec, .less, .greater, .less_equal, .greater_equal, .num_equal => true,
         .car, .cdr, .cons, .check_type, .load_global, .load_function => true,
         .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => f.values.items[inst.result].type != .fixnum,
+        .sf_add, .sf_sub, .sf_mul => true,
         else => false,
     };
 }
@@ -784,6 +787,30 @@ fn inlineType(spec: Value) InlineType {
     return .other;
 }
 
+/// An element read or write native code does inline: `set` for a
+/// write, and the bits of the vector's word holding its rank that have
+/// to read as 1, which take in its element type, whether it is
+/// adjustable and whether it has a fill pointer when the function needs
+/// a simple vector or one of element type T.
+const VectorAccess = struct { set: bool, layout: u64 };
+
+fn vectorAccess(inst: *const ir.Inst) ?VectorAccess {
+    if (inst.mode != .single) return null;
+    const sym = symbol_mod.symbol(inst.k);
+    const home = sym.home orelse return null;
+    if (!std.mem.eql(u8, home.name, "COMMON-LISP")) return null;
+    const accesses = [_]struct { []const u8, usize, VectorAccess }{
+        .{ "AREF", 2, .{ .set = false, .layout = 0xffff_ffff } },
+        .{ "%SET-AREF", 3, .{ .set = true, .layout = 0xff_ffff_ffff } },
+        .{ "SVREF", 2, .{ .set = false, .layout = 0xff_ffff_ffff_ffff } },
+        .{ "%SET-SVREF", 3, .{ .set = true, .layout = 0xff_ffff_ffff_ffff } },
+    };
+    for (accesses) |entry| {
+        if (inst.operands.len == entry[1] and std.mem.eql(u8, sym.name, entry[0])) return entry[2];
+    }
+    return null;
+}
+
 fn compareCond(op: ir.Op) ?Cond {
     return switch (op) {
         .less, .fix_less => .lt,
@@ -795,11 +822,21 @@ fn compareCond(op: ir.Op) ?Cond {
     };
 }
 
+fn floatCompareCond(op: ir.Op) Cond {
+    return switch (op) {
+        .sf_less => .lt,
+        .sf_greater => .gt,
+        .sf_less_equal => .le,
+        .sf_greater_equal => .ge,
+        else => .eq,
+    };
+}
+
 fn fallbackOf(op: ir.Op) Fallback {
     return switch (op) {
-        .add, .fix_add => .add,
-        .sub, .fix_sub => .sub,
-        .mul, .fix_mul => .mul,
+        .add, .fix_add, .sf_add => .add,
+        .sub, .fix_sub, .sf_sub => .sub,
+        .mul, .fix_mul, .sf_mul => .mul,
         .inc, .fix_inc => .inc,
         .dec, .fix_dec => .dec,
         .less => .less,
@@ -1033,7 +1070,7 @@ fn Lowering(comptime A: type) type {
             const p = self.plan.pos[id];
             switch (inst.op) {
                 .param, .save_state => {},
-                .@"const" => {
+                .@"const", .const_sf => {
                     const r = self.target(inst.result);
                     try self.constant(r, inst.k);
                     try self.keep(inst.result, r);
@@ -1073,7 +1110,7 @@ fn Lowering(comptime A: type) type {
                     const sym = symbol_mod.symbol(inst.k);
                     try self.asm_.storeAbs(a, .{ .kind = .value_cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.value_cell) });
                 },
-                .copy, .box_bool => try self.move(self.plan.loc[inst.result], self.plan.loc[self.operand(inst, 0)]),
+                .copy, .box_bool, .box_sf, .unbox_sf => try self.move(self.plan.loc[inst.result], self.plan.loc[self.operand(inst, 0)]),
                 .add, .sub, .mul, .fix_add, .fix_sub, .fix_mul => {
                     const a = try self.use(self.operand(inst, 0), t0);
                     const c = try self.use(self.operand(inst, 1), t1);
@@ -1091,6 +1128,26 @@ fn Lowering(comptime A: type) type {
                     }
                     try self.asm_.arith(op, r, a, c, slow);
                     try self.finishSlow(inst, p, slow, r, .{ a, c }, 2, null);
+                },
+                .sf_add, .sf_sub, .sf_mul => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const c = try self.use(self.operand(inst, 1), t1);
+                    const slow = try self.asm_.newLabel();
+                    const op: Arith = switch (inst.op) {
+                        .sf_add => .add,
+                        .sf_sub => .sub,
+                        else => .mul,
+                    };
+                    const r = self.targetApart(inst.result, a, c);
+                    try self.asm_.floatArith(op, r, a, c, slow);
+                    try self.finishSlow(inst, p, slow, r, .{ a, c }, 2, null);
+                },
+                .sf_less, .sf_greater, .sf_less_equal, .sf_greater_equal, .sf_num_equal => {
+                    const a = try self.use(self.operand(inst, 0), t0);
+                    const c = try self.use(self.operand(inst, 1), t1);
+                    const r = self.target(inst.result);
+                    try self.asm_.setFloatCmp(r, floatCompareCond(inst.op), a, c);
+                    try self.keep(inst.result, r);
                 },
                 .inc, .dec, .fix_inc, .fix_dec => {
                     const a = try self.use(self.operand(inst, 0), t0);
@@ -1137,7 +1194,7 @@ fn Lowering(comptime A: type) type {
                     try self.asm_.setNil(r, a);
                     try self.keep(inst.result, r);
                 },
-                .call_global => try self.callGlobal(inst),
+                .call_global => if (vectorAccess(inst)) |access| try self.inlineAccess(inst, access) else try self.callGlobal(inst),
                 .jump => {
                     const to = inst.targets[0];
                     try self.parallelMove(try self.edgeMoves(b, to));
@@ -1214,6 +1271,28 @@ fn Lowering(comptime A: type) type {
                 .resume_at = resume_at,
                 .setup = self.plan.stubSetsUp(inst.block),
             } });
+        }
+
+        /// Read or write a vector's element inline, calling the function
+        /// when the vector or the index is not one the inline code takes.
+        fn inlineAccess(self: *Self, inst: *const ir.Inst, access: VectorAccess) !void {
+            const vector = try self.use(self.operand(inst, 0), t0);
+            const index = try self.use(self.operand(inst, 1), t1);
+            const slow = try self.asm_.newLabel();
+            const done = try self.asm_.newLabel();
+            if (access.set) {
+                const stored = try self.use(self.operand(inst, 2), t2);
+                try self.asm_.vectorSet(vector, index, stored, access.layout, slow);
+                try self.keep(inst.result, stored);
+            } else {
+                const r = self.targetApart(inst.result, vector, index);
+                try self.asm_.vectorRef(r, vector, index, access.layout, slow);
+                try self.keep(inst.result, r);
+            }
+            try self.asm_.jump(done);
+            try self.asm_.bind(slow);
+            try self.callGlobal(inst);
+            try self.asm_.bind(done);
         }
 
         fn callGlobal(self: *Self, inst: *const ir.Inst) !void {
@@ -1361,8 +1440,19 @@ pub const offsets = struct {
     pub const function_arity = @offsetOf(function.HeapFunction, "native_arity");
     pub const heap_tag: comptime_int = @backingInt(value.Tag.heap);
     pub const cons_tag: comptime_int = @backingInt(value.Tag.cons);
+    pub const single_float_tag: comptime_int = @backingInt(value.Tag.single_float);
     pub const function_type: comptime_int = @backingInt(heap.HeapType.function);
+    pub const vector_type: comptime_int = @backingInt(heap.HeapType.vector);
+    pub const array_rank = @offsetOf(heap.HeapArray, "rank");
+    pub const array_displaced_to = @offsetOf(heap.HeapArray, "displaced_to");
+    pub const array_storage = @offsetOf(heap.HeapArray, "storage");
+    pub const array_storage_len = @offsetOf(heap.HeapArray, "storage_len");
 };
+
+comptime {
+    std.debug.assert(@offsetOf(heap.HeapArray, "element_type") == offsets.array_rank + 4);
+    std.debug.assert(@offsetOf(heap.HeapArray, "has_fill_pointer") == offsets.array_rank + 6);
+}
 
 comptime {
     std.debug.assert(offsets.t == offsets.nil + 8);

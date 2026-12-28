@@ -218,6 +218,8 @@ pub const Type = union(enum) {
     unknown,
     fixnum: Range,
     single_float,
+    /// An array declared to hold single-floats.
+    single_float_array,
 
     pub const any_fixnum: Type = .{ .fixnum = Range.all };
 
@@ -230,7 +232,7 @@ pub const Type = union(enum) {
                 .fixnum => |rb| if (Range.of(@max(ra.lo, rb.lo), @min(ra.hi, rb.hi))) |r| .{ .fixnum = r } else a,
                 else => a,
             },
-            .single_float => a,
+            .single_float, .single_float_array => a,
         };
     }
 
@@ -243,6 +245,7 @@ pub const Type = union(enum) {
                 else => .unknown,
             },
             .single_float => if (b == .single_float) .single_float else .unknown,
+            .single_float_array => if (b == .single_float_array) .single_float_array else .unknown,
         };
     }
 };
@@ -262,6 +265,10 @@ pub fn specType(spec: Value) Type {
     const args = heap.cdr(spec);
     if (!args.isCons()) return .unknown;
     const first = heap.car(args);
+    const arrays = [_][]const u8{ "ARRAY", "SIMPLE-ARRAY", "VECTOR" };
+    for (arrays) |array| {
+        if (std.mem.eql(u8, head, array) and specType(first) == .single_float) return .single_float_array;
+    }
     if (std.mem.eql(u8, head, "INTEGER")) {
         const after = heap.cdr(args);
         if (!after.isCons() or !first.isFixnum() or !heap.car(after).isFixnum()) return .unknown;

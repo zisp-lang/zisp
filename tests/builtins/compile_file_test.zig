@@ -1063,6 +1063,12 @@ test "a float dot product keeps its running sum unboxed in the IR of the golden 
     try testing.expectEqualStrings(@embedFile("../disassemble-golden/dot-product.ir"), try irOfDefun(fx, "tests/disassemble-golden/dot-product.lisp"));
 }
 
+test "an element of an array declared to hold single-floats is checked and multiplied unboxed in the IR of the golden file" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try testing.expectEqualStrings(@embedFile("../disassemble-golden/scale-floats.ir"), try irOfDefun(fx, "tests/disassemble-golden/scale-floats.lisp"));
+}
+
 /// Whether `form`, with `{s}` replaced by the path of a file holding
 /// `data`, evaluates to t.
 fn expectTrueWithFile(data: []const u8, comptime form: []const u8) !void {

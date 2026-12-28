@@ -1,0 +1,5 @@
+(defun scale-floats (out in factor)
+  (declare (type (simple-array single-float (*)) out in) (single-float factor))
+  (dotimes (i (length in) out)
+    (declare (fixnum i))
+    (setf (aref out i) (* (aref in i) factor))))

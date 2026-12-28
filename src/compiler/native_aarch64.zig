@@ -72,7 +72,7 @@ pub const Assembler = struct {
     const Fixup = struct {
         at: u32,
         label: u32,
-        kind: union(enum) { b, b_cond: a.Cond, cbnz: Reg },
+        kind: union(enum) { b, b_cond: a.Cond, cbz: Reg, cbnz: Reg },
     };
 
     const LiteralLoad = struct { at: u32, literal: u32, rt: Reg };
@@ -115,6 +115,7 @@ pub const Assembler = struct {
             self.words.items[fixup.at] = switch (fixup.kind) {
                 .b => a.b(offset),
                 .b_cond => |c| a.bCond(c, offset),
+                .cbz => |r| a.cbz(r, offset),
                 .cbnz => |r| a.cbnz(r, offset),
             };
         }
@@ -299,6 +300,54 @@ pub const Assembler = struct {
         try self.emit(a.subImm(d, d, 16 - offsets.cons_tag));
     }
 
+    /// Branch to `slow` unless `vector` is a vector of rank 1, not
+    /// displaced, whose word holding its rank, masked by `layout`, is 1, and `index` is a fixnum below its length. Leaves the
+    /// element's address in x0.
+    fn elementAddress(self: *Assembler, vector: u8, index: u8, layout: u64, slow: u32) !void {
+        const v = phys(vector);
+        const untag = -@as(i9, offsets.heap_tag);
+        try self.emit(a.andImm(.x0, v, 7).?);
+        try self.emit(a.cmpImm(.x0, offsets.heap_tag));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldurb(.x0, v, untag));
+        try self.emit(a.cmpImm(.x0, offsets.vector_type));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldur(.x0, v, untag + offsets.array_rank));
+        try self.emit(a.andImm(.x0, .x0, layout).?);
+        try self.emit(a.cmpImm(.x0, 1));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldur(.x0, v, untag + offsets.array_displaced_to));
+        try self.emit(a.cmp(.x0, nil));
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.tstImm(phys(index), 7).?);
+        try self.branchTo(slow, .{ .b_cond = .ne });
+        try self.emit(a.ldur(.x0, v, untag + offsets.array_storage_len));
+        try self.emit(a.lslImm(.x0, .x0, 3));
+        try self.emit(a.cmp(phys(index), .x0));
+        try self.branchTo(slow, .{ .b_cond = .hs });
+        try self.emit(a.ldur(.x0, v, untag + offsets.array_storage));
+        try self.emit(a.add(.x0, .x0, phys(index)));
+    }
+
+    /// `dst` = the element of `vector` at `index`, or go to `slow`.
+    pub fn vectorRef(self: *Assembler, dst: u8, vector: u8, index: u8, layout: u64, slow: u32) !void {
+        try self.elementAddress(vector, index, layout, slow);
+        try self.emit(a.ldr(phys(dst), .x0, 0));
+    }
+
+    /// Store `stored` as the element of `vector` at `index`, or go to
+    /// `slow`, which it also does when `stored` points into the heap,
+    /// since that store needs the collector's write barrier.
+    pub fn vectorSet(self: *Assembler, vector: u8, index: u8, stored: u8, layout: u64, slow: u32) !void {
+        try self.emit(a.andImm(.x1, phys(stored), 7).?);
+        try self.emit(a.cmpImm(.x1, offsets.cons_tag));
+        try self.branchTo(slow, .{ .b_cond = .eq });
+        try self.emit(a.cmpImm(.x1, offsets.heap_tag));
+        try self.branchTo(slow, .{ .b_cond = .eq });
+        try self.elementAddress(vector, index, layout, slow);
+        try self.emit(a.str(phys(stored), .x0, 0));
+    }
+
     pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {
         try self.loadLiteral(.x17, address);
         try self.emit(a.str(phys(src), .x17, 0));
@@ -332,6 +381,58 @@ pub const Assembler = struct {
             },
         }
         if (overflow) |label| try self.branchTo(label, .{ .b_cond = .vs });
+    }
+
+    /// Put the single-float in the high half of `src` in `dst`.
+    fn unboxFloat(self: *Assembler, dst: a.FReg, src: u8) !void {
+        try self.emit(a.lsrImm(.x1, phys(src), 32));
+        try self.emit(a.fmovToFloat(dst, .x1));
+    }
+
+    /// `dst = x op y` for two single-floats, branching to `slow` when
+    /// the result is infinite or not a number, or a product underflowed
+    /// to zero.
+    pub fn floatArith(self: *Assembler, op: native.Arith, dst: u8, x: u8, y: u8, slow: u32) !void {
+        try self.unboxFloat(.s0, x);
+        try self.unboxFloat(.s1, y);
+        try self.emit(switch (op) {
+            .add => a.fadd(.s0, .s0, .s1),
+            .sub => a.fsub(.s0, .s0, .s1),
+            .mul => a.fmul(.s0, .s0, .s1),
+        });
+        try self.emit(a.fmovFromFloat(.x1, .s0));
+        try self.emit(a.andImm(.x15, .x1, 0x7f800000).?);
+        try self.emit(a.lsrImm(.x15, .x15, 23));
+        try self.emit(a.cmpImm(.x15, 0xff));
+        try self.branchTo(slow, .{ .b_cond = .eq });
+        if (op == .mul) {
+            const done = try self.newLabel();
+            try self.emit(a.lslImm(.x15, .x1, 33));
+            try self.branchTo(done, .{ .cbnz = .x15 });
+            try self.emit(a.lslImm(.x15, phys(x), 1));
+            try self.emit(a.lsrImm(.x15, .x15, 33));
+            try self.branchTo(done, .{ .cbz = .x15 });
+            try self.emit(a.lslImm(.x15, phys(y), 1));
+            try self.emit(a.lsrImm(.x15, .x15, 33));
+            try self.branchTo(slow, .{ .cbnz = .x15 });
+            try self.bind(done);
+        }
+        try self.emit(a.lslImm(phys(dst), .x1, 32));
+        try self.emit(a.orrImm(phys(dst), phys(dst), offsets.single_float_tag).?);
+    }
+
+    /// `dst = (x c y)` for two single-floats, false when either is not
+    /// a number.
+    pub fn setFloatCmp(self: *Assembler, dst: u8, c: native.Cond, x: u8, y: u8) !void {
+        try self.unboxFloat(.s0, x);
+        try self.unboxFloat(.s1, y);
+        try self.emit(a.fcmp(.s0, .s1));
+        const ordered: a.Cond = switch (c) {
+            .lt => .mi,
+            .le => .ls,
+            else => condition(c),
+        };
+        try self.emit(a.csel(phys(dst), t, nil, ordered));
     }
 
     pub fn arithImm(self: *Assembler, op: native.Arith, dst: u8, x: u8, amount: u12, overflow: ?u32) !void {

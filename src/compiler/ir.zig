@@ -471,6 +471,7 @@ pub const Function = struct {
             switch (v_info.type) {
                 .unknown => try w.writeAll(" unknown"),
                 .single_float => try w.writeAll(" single_float"),
+                .single_float_array => try w.writeAll(" single_float_array"),
                 .fixnum => |r| if (r.lo == convert.Range.all.lo and r.hi == convert.Range.all.hi) {
                     try w.writeAll(" fixnum");
                 } else {
@@ -565,8 +566,11 @@ pub fn selectRepresentations(f: *Function, allocator: std.mem.Allocator) !void {
 }
 
 /// Have a read of one value of values a `to_mv` or a `values` made read
-/// the value it is, and drop the values once nothing reads them.
+/// the value it is, and drop the values once nothing reads them. A call
+/// for multiple values whose readers all read its first value returns
+/// one value instead.
 fn foldKnownValues(f: *Function, allocator: std.mem.Allocator) !void {
+    try foldPrimaryCalls(f, allocator);
     var folded = false;
     for (f.insts.items) |*inst| {
         if (inst.erased or (inst.op != .mv_ref and inst.op != .mv_primary)) continue;
@@ -590,11 +594,36 @@ fn foldKnownValues(f: *Function, allocator: std.mem.Allocator) !void {
     }
 }
 
+fn foldPrimaryCalls(f: *Function, allocator: std.mem.Allocator) !void {
+    const uses = try countUses(f, allocator);
+    const primary_reads = try allocator.alloc(u32, f.values.items.len);
+    @memset(primary_reads, 0);
+    for (f.insts.items) |*inst| {
+        if (inst.erased) continue;
+        const primary = inst.op == .mv_primary or (inst.op == .mv_ref and inst.a == 0);
+        if (primary) primary_reads[f.resolve(inst.operands[0].value)] += 1;
+    }
+    for (f.insts.items) |*inst| {
+        if (inst.erased or !inst.op.isCall() or inst.mode != .multiple) continue;
+        if (uses[inst.result] == 0 or uses[inst.result] != primary_reads[inst.result]) continue;
+        inst.mode = .single;
+        f.values.items[inst.result].repr = .val;
+    }
+    for (f.insts.items) |*inst| {
+        if (inst.erased or (inst.op != .mv_ref and inst.op != .mv_primary)) continue;
+        const maker = f.defining(f.resolve(inst.operands[0].value)) orelse continue;
+        if (!maker.op.isCall() or maker.mode != .single) continue;
+        inst.erased = true;
+        try f.aliases.put(allocator, inst.result, maker.result);
+    }
+}
+
 /// Whether every value of type `t` is of the type `spec` names.
 fn satisfies(t: Type, spec: Value) bool {
     return switch (convert.specType(spec)) {
         .unknown => false,
         .single_float => t == .single_float,
+        .single_float_array => false,
         .fixnum => |r| t == .fixnum and t.fixnum.lo >= r.lo and t.fixnum.hi <= r.hi,
     };
 }
