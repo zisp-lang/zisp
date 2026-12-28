@@ -110,8 +110,8 @@
 ;; (debug 3) keeps a call in tail position from replacing its caller's
 ;; frame, so a backtrace shows it.
 (progn
-  (defun optimize-tail-replaced (x) (declare (optimize (debug 1))) (list x))
-  (defun optimize-tail-kept (x) (declare (optimize (debug 3))) (list x))
+  (defun optimize-tail-replaced (x) (declare (optimize (debug 1))) (vector x))
+  (defun optimize-tail-kept (x) (declare (optimize (debug 3))) (vector x))
   (and (optimize-mentions 'optimize-tail-replaced "tail")
        (not (optimize-mentions 'optimize-tail-kept "tail"))))
 

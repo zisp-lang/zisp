@@ -389,6 +389,95 @@ test "a sweep reclaims the young cells nothing marked" {
     try testing.expectEqual(@as(usize, 0), allocator.stats.live_bytes);
 }
 
+test "the cons window reserves the cells after the one handed out and gives back the rest when closed" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    const first = try allocator.allocCons();
+    try testing.expectEqual(@intFromPtr(first.ptr) + gc.CONS_BYTES, allocator.cons_window.top);
+    try testing.expect(allocator.cons_window.limit > allocator.cons_window.top);
+
+    allocator.closeConsWindow();
+    try testing.expectEqual(@as(usize, 0), allocator.cons_window.limit);
+    try testing.expectEqual(@as(usize, gc.CONS_BYTES), allocator.stats.nursery_bytes);
+}
+
+test "cells taken from the cons window without the allocator are counted once the window is settled" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    _ = try allocator.allocCons();
+    const counted = allocator.stats.generation;
+    allocator.cons_window.top += 2 * gc.CONS_BYTES;
+    allocator.settleConsWindow();
+    try testing.expectEqual(counted + 2, allocator.stats.generation);
+}
+
+test "a sweep gathers dead young cells between survivors into a run the cons window takes whole" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    const kept = try allocator.allocCons();
+    const dead = try allocator.allocCons();
+    _ = try allocator.allocCons();
+    const later = try allocator.allocCons();
+    _ = allocator.mark(@intFromPtr(kept.ptr));
+    _ = allocator.mark(@intFromPtr(later.ptr));
+    allocator.sweep(.nursery, null);
+    try testing.expectEqual(@as(usize, 2), allocator.stats.free_conses);
+
+    const next = try allocator.allocCons();
+    try testing.expectEqual(dead.ptr, next.ptr);
+    try testing.expectEqual(@intFromPtr(later.ptr), allocator.cons_window.limit);
+
+    // Closing the window puts the cell it did not hand out back.
+    allocator.closeConsWindow();
+    try testing.expectEqual(@as(usize, 1), allocator.stats.free_conses);
+    const last = try allocator.allocCons();
+    try testing.expectEqual(@intFromPtr(dead.ptr) + gc.CONS_BYTES, @intFromPtr(last.ptr));
+}
+
+test "a young cons region retired to the tenured space takes the cells of its runs with it" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    allocator.nursery_capacity = 8 * gc.CONS_BYTES;
+    var cells: [8][]align(gc.ALIGNMENT) u8 = undefined;
+    for (&cells) |*cell| cell.* = try allocator.allocCons();
+    for ([_]usize{ 0, 1, 2, 5, 6 }) |i| _ = allocator.mark(@intFromPtr(cells[i].ptr));
+    allocator.sweep(.nursery, null);
+
+    try testing.expect(!allocator.inNursery(@intFromPtr(cells[3].ptr)));
+    try testing.expectEqual(@as(usize, 3), allocator.stats.free_conses);
+    const reused = try allocator.allocTenuredCons();
+    try testing.expect(reused.ptr == cells[3].ptr or reused.ptr == cells[4].ptr or reused.ptr == cells[7].ptr);
+}
+
+test "a spill after a sweep that found the young conses mostly dead makes a collection due at once" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    allocator.nursery_capacity = 8 * gc.CONS_BYTES;
+    const survivor = try allocator.allocCons();
+    for (1..8) |_| _ = try allocator.allocCons();
+    _ = allocator.mark(@intFromPtr(survivor.ptr));
+    allocator.sweep(.nursery, null);
+    for (1..8) |_| _ = try allocator.allocCons();
+    allocator.card_scan_bytes = 1 << 20;
+    try testing.expect(!allocator.nurseryDue());
+
+    const spilled = try allocator.allocCons();
+    try testing.expect(!allocator.inNursery(@intFromPtr(spilled.ptr)));
+    try testing.expect(allocator.nurseryDue());
+}
+
+test "a spill before any sweep of the young conses waits out the interval" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    allocator.nursery_capacity = 8 * gc.CONS_BYTES;
+    for (0..8) |_| _ = try allocator.allocCons();
+    allocator.card_scan_bytes = 1 << 20;
+
+    const spilled = try allocator.allocCons();
+    try testing.expect(!allocator.inNursery(@intFromPtr(spilled.ptr)));
+    try testing.expect(!allocator.nurseryDue());
+}
+
 test "a sweep reclaims the young objects nothing marked" {
     var allocator = newNurseryAllocator();
     defer allocator.deinit();

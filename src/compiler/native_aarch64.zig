@@ -283,6 +283,22 @@ pub const Assembler = struct {
         try self.emit(a.ldur(phys(dst), phys(base), disp));
     }
 
+    /// Make a cons of `car` and `cdr` in `dst` from the heap's cons
+    /// window, or go to `slow` when the window has no cell left.
+    pub fn allocCons(self: *Assembler, dst: u8, car: u8, cdr: u8, slow: u32) !void {
+        const d = phys(dst);
+        try self.emit(a.ldr(.x0, context, offsets.cons_window));
+        try self.emit(a.ldr(d, .x0, 0));
+        try self.emit(a.addImm(d, d, 16));
+        try self.emit(a.ldr(.x1, .x0, 8));
+        try self.emit(a.cmp(d, .x1));
+        try self.branchTo(slow, .{ .b_cond = .hi });
+        try self.emit(a.str(d, .x0, 0));
+        try self.emit(a.stur(phys(car), d, -16));
+        try self.emit(a.stur(phys(cdr), d, -8));
+        try self.emit(a.subImm(d, d, 16 - offsets.cons_tag));
+    }
+
     pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {
         try self.loadLiteral(.x17, address);
         try self.emit(a.str(phys(src), .x17, 0));

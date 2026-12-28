@@ -78,6 +78,7 @@ pub fn collectScoped(ev: *Evaluator, scope: Scope) !void {
     // back into the local. Marking copes with that and moving does not,
     // so nothing is copied: both generations are marked and swept where
     // they stand.
+    ev.heap.objects.closeConsWindow();
     const moving = mayMove(ev);
     if (moving) try evacuateNursery(ev);
 

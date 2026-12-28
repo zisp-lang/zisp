@@ -489,6 +489,7 @@ pub const Function = struct {
 /// a variable's binding, through a phi whose every incoming value is
 /// boxed, and where an unboxing undoes a boxing.
 pub fn selectRepresentations(f: *Function, allocator: std.mem.Allocator) !void {
+    try foldKnownValues(f, allocator);
     // A check of a value float arithmetic just made, or of a constant,
     // cannot fail.
     for (f.insts.items) |*inst| {
@@ -560,6 +561,32 @@ pub fn selectRepresentations(f: *Function, allocator: std.mem.Allocator) !void {
     const live_uses = try countUses(f, allocator);
     for (f.insts.items) |*inst| {
         if ((inst.op == .box_sf or inst.op == .unbox_sf) and !inst.erased and live_uses[inst.result] == 0) inst.erased = true;
+    }
+}
+
+/// Have a read of one value of values a `to_mv` or a `values` made read
+/// the value it is, and drop the values once nothing reads them.
+fn foldKnownValues(f: *Function, allocator: std.mem.Allocator) !void {
+    var folded = false;
+    for (f.insts.items) |*inst| {
+        if (inst.erased or (inst.op != .mv_ref and inst.op != .mv_primary)) continue;
+        const maker = f.defining(f.resolve(inst.operands[0].value)) orelse continue;
+        if (maker.erased or (maker.op != .to_mv and maker.op != .values)) continue;
+        const index: usize = if (inst.op == .mv_ref) inst.a else 0;
+        folded = true;
+        if (index < maker.operands.len) {
+            inst.erased = true;
+            try f.aliases.put(allocator, inst.result, f.resolve(maker.operands[index].value));
+        } else {
+            inst.op = .@"const";
+            inst.k = value.NIL;
+            inst.operands = &.{};
+        }
+    }
+    if (!folded) return;
+    const uses = try countUses(f, allocator);
+    for (f.insts.items) |*inst| {
+        if ((inst.op == .to_mv or inst.op == .values) and !inst.erased and uses[inst.result] == 0) inst.erased = true;
     }
 }
 

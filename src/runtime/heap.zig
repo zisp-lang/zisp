@@ -615,6 +615,7 @@ pub const Heap = struct {
     /// back is safe until the next one, and one more when the allocation
     /// would take the heap past its limit.
     fn beforeAllocation(self: *Heap, bytes: usize) !void {
+        self.objects.settleConsWindow();
         self.maybeReclaim();
         self.maybeTorture();
         try self.makeRoom(bytes);

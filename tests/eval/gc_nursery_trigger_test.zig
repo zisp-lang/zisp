@@ -12,6 +12,8 @@ const symbol_mod = zisp.symbol;
 const Evaluator = zisp.eval.Evaluator;
 
 const corpus_path = "tests/lisp/gc-nursery-trigger.lisp";
+/// The nursery size the corpus's figures are worked out for.
+const corpus_nursery_bytes = 1 << 20;
 const expected_checks = 6;
 
 const Fixture = struct {
@@ -32,6 +34,7 @@ const Fixture = struct {
         };
         try symbol_mod.initStandardSymbols(&fx.interner);
         fx.heap = zisp.Heap.init(fx.arena.allocator());
+        fx.heap.objects.nursery_capacity = corpus_nursery_bytes;
         fx.ev = Evaluator.init(allocator, &fx.heap, &fx.interner);
         fx.ev.out = &fx.aw.writer;
         fx.ev.io = testing.io;
@@ -83,9 +86,9 @@ test "the garbage a long-running form makes does not reach the tenured space" {
     try zisp.eval.collect.collect(&fx.ev);
     const before = fx.heap.objects.stats.region_bytes;
     try zisp.builtins.system.loadPath(&fx.ev, corpus_path);
-    // The loop hands out about 3.2 MB of conses. Without a collection
-    // while it runs, every byte past the first megabyte would come out
-    // of the tenured regions and they would have to grow to hold it.
+    // The loop hands out twice the nursery's capacity in conses. Without
+    // a collection while it runs, every byte past the capacity would come
+    // out of the tenured regions and they would have to grow to hold it.
     const grown = fx.heap.objects.stats.region_bytes - before;
     try testing.expect(grown < fx.heap.objects.nursery_capacity);
 }

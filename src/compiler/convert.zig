@@ -347,6 +347,8 @@ pub const Converter = struct {
     sym_setf: Value = undefined,
     sym_funcall: Value = undefined,
     sym_apply: Value = undefined,
+    sym_list: Value = undefined,
+    sym_list_star: Value = undefined,
     sym_quote: Value = undefined,
     sym_block: Value = undefined,
     sym_return_from: Value = undefined,
@@ -361,6 +363,8 @@ pub const Converter = struct {
         self.sym_setf = try ev.interner.intern("SETF");
         self.sym_funcall = try ev.interner.intern("FUNCALL");
         self.sym_apply = try ev.interner.intern("APPLY");
+        self.sym_list = try ev.interner.intern("LIST");
+        self.sym_list_star = try ev.interner.intern("LIST*");
         self.sym_quote = try ev.interner.intern("QUOTE");
         self.sym_block = try ev.interner.intern("BLOCK");
         self.sym_return_from = try ev.interner.intern("RETURN-FROM");
@@ -777,6 +781,8 @@ pub const Converter = struct {
                     return self.foldPrimitive(p.op, nodes);
                 }
             }
+            if (head.equalsRaw(self.sym_list) and nodes.len > 0) return self.consChain(nodes, try self.node(.{ .constant = value.NIL }));
+            if (head.equalsRaw(self.sym_list_star) and nodes.len > 1) return self.consChain(nodes[0 .. nodes.len - 1], nodes[nodes.len - 1]);
         }
         if (head.equalsRaw(self.sym_funcall) and nodes.len >= 1) {
             return self.node(.{ .call = .{ .callee = nodes[0], .args = nodes[1..], .form = form } });
@@ -799,6 +805,21 @@ pub const Converter = struct {
             folded = try self.node(.{ .primitive = .{ .op = op, .args = pair } });
         }
         return folded;
+    }
+
+    /// `(cons a (cons b ... tail))` for the items `a b ...`, which
+    /// evaluates them in order before it makes a cell.
+    fn consChain(self: *Converter, items: []*Node, tail: *Node) Error!*Node {
+        var chain = tail;
+        var i = items.len;
+        while (i > 0) {
+            i -= 1;
+            const pair = try self.arena.alloc(*Node, 2);
+            pair[0] = items[i];
+            pair[1] = chain;
+            chain = try self.node(.{ .primitive = .{ .op = .cons, .args = pair } });
+        }
+        return chain;
     }
 
     /// Whether a call to the global function `sym` is expanded in place:

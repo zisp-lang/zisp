@@ -523,7 +523,7 @@ test "the same source compiles to the bytes the aarch64 and x86_64 fixtures hold
     defer tmp.cleanup();
     const path = try writeTemp(&tmp, "cross.lisp", cross_source);
     defer testing.allocator.free(path);
-    const form = try std.fmt.allocPrint(testing.allocator, "(let ((ext:*native-code* nil)) (namestring (compile-file \"{s}\")))", .{path});
+    const form = try std.fmt.allocPrint(testing.allocator, "(let ((ext:*native-code* nil) (*gensym-counter* 1000)) (namestring (compile-file \"{s}\")))", .{path});
     defer testing.allocator.free(form);
     const fasl_path = try heap_mod.stringUtf8Alloc(testing.allocator, try fx.evalStr(form));
     defer testing.allocator.free(fasl_path);

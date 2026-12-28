@@ -1,7 +1,7 @@
 ;; A form that allocates for a long time gets its collections while it
 ;; runs rather than waiting for the next top-level form: the nursery is
 ;; reclaimed in place once it has been handed out, so the loop below
-;; keeps reusing the same megabyte instead of spilling into the tenured
+;; keeps reusing the same nursery instead of spilling into the tenured
 ;; space.
 ;;
 ;; Every check must hold, and the count at the end says how many ran.
@@ -19,7 +19,7 @@
 (defvar *collections-during* 0)
 
 (let ((before (getf (room) :collections)))
-  (loop for i below 200000
+  (loop for i below (* 2 (floor *capacity* 16))
         do (cons nil nil)
            (when (zerop (mod i 1000))
              (let ((used (getf (room) :nursery-bytes)))
@@ -28,7 +28,9 @@
   (setq *collections-during* (- (getf (room) :collections) before)))
 
 (check (> *collections-during* 0))
-(check (<= *peak* (floor (* *capacity* 105) 100)))
+;; The young conses and the other young objects each have a region of
+;; the nursery's capacity.
+(check (<= *peak* (* 2 *capacity*)))
 
 ;; Every collection was timed and counted. Both figures come from one
 ;; reading, since asking for a second one allocates and a build that

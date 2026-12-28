@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Write the cross-architecture fasl fixtures: `tests/fasl/cross.lisp`
-# compiled by an aarch64 zisp and by an x86_64 one, which on an Apple
-# silicon Mac runs under Rosetta. The two have to come out the same
+# compiled to bytecode by an aarch64 zisp and by an x86_64 one, which on
+# an Apple silicon Mac runs under Rosetta, each from the same gensym
+# counter as the test that compares them. The two have to come out the same
 # bytes. Run this whenever the instruction set or the fasl format
 # changes, since the fixtures are refused with `fasl-version-error`
 # after either.
@@ -20,6 +21,7 @@ for arch in aarch64 x86_64; do
   apple_name="$arch"
   [[ "$arch" == aarch64 ]] && apple_name=arm64
   arch -"$apple_name" "$prefix/bin/zisp" --batch --quiet \
+    --eval "(setf ext:*native-code* nil *gensym-counter* 1000)" \
     --eval "(compile-file \"$SOURCE\" :output-file \"$ROOT/tests/fasl/cross-$arch.zfasl\")" >/dev/null
 done
 

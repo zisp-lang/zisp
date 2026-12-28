@@ -8,7 +8,7 @@
 (progn
   (defun const-pool-first () '(1 2 3))
   (defun const-pool-second () '(1 2 3))
-  (defun const-pool-twice () (list '(1 2 3) '(1 2 3)))
+  (defun const-pool-twice () (vector '(1 2 3) '(1 2 3)))
   (compile 'const-pool-first)
   (compile 'const-pool-second)
   (compile 'const-pool-twice)
@@ -25,15 +25,15 @@
        (equal second-pool '((1 2 3)))
        (not (eq (car first-pool) (car second-pool)))))
 
-(equal (cl::%function-constants #'const-pool-twice) '((1 2 3) (1 2 3) list))
+(equal (cl::%function-constants #'const-pool-twice) '((1 2 3) (1 2 3) vector))
 
 (let ((made (const-pool-twice)))
-  (not (eq (first made) (second made))))
+  (not (eq (aref made 0) (aref made 1))))
 
 (progn
-  (defun const-pool-same-symbol () (list 'repeated 'repeated))
+  (defun const-pool-same-symbol () (vector 'repeated 'repeated))
   (compile 'const-pool-same-symbol)
-  (equal (cl::%function-constants #'const-pool-same-symbol) '(repeated list)))
+  (equal (cl::%function-constants #'const-pool-same-symbol) '(repeated vector)))
 
 (let ((result t))
   (with-output-to-string (*standard-output*)

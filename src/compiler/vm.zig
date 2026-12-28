@@ -410,6 +410,7 @@ pub const VM = struct {
             .vm = self,
             .ev = ev,
             .entry = @intFromPtr(self.stack.ptr + base),
+            .cons_window = @intFromPtr(&ev.heap.objects.cons_window),
         };
         const enter = native.enter orelse unreachable;
         const result = enter(&context, self.stack.ptr + base, entry);

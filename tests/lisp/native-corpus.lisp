@@ -267,6 +267,22 @@
 (native-corpus-define 'native-missing-function '(lambda () #'native-corpus-missing-function))
 (eq (handler-case (native-missing-function) (undefined-function () :undefined)) :undefined)
 
+;; lists made inline from the heap's cons window
+(native-corpus-define 'native-list '(lambda (a b) (list a (list* b a) (list))))
+(equal (native-list 1 2) '(1 (2 . 1) nil))
+(native-corpus-define 'native-many-conses '(lambda (n) (let ((made nil)) (dotimes (i n) (setq made (cons i made))) made)))
+(let ((made (native-many-conses 300000))) (and (eql (length made) 300000) (eql (car made) 299999) (eql (car (last made)) 0)))
+
+;; a binding of the values of one form reads the form's values
+(native-corpus-define 'native-set-svref '(lambda (v i x) (setf (svref v i) x)))
+(let ((v (vector 1 2))) (and (eql (native-set-svref v 1 9) 9) (equalp v #(1 9))))
+(native-corpus-define 'native-bind-one '(lambda (x) (multiple-value-bind (a b) x (cons a b))))
+(equal (native-bind-one 3) '(3))
+(native-corpus-define 'native-bind-values '(lambda (x y) (multiple-value-bind (a b c) (values x y) (list a b c))))
+(equal (native-bind-values 1 2) '(1 2 nil))
+(native-corpus-define 'native-first-value '(lambda (x y) (cons (values x y) (values))))
+(equal (native-first-value 1 2) '(1))
+
 ;; a form the backend does not handle keeps the function bytecode
 (not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (catch 'native-tag x))))
 (eql (native-corpus-bytecode 3) 3)

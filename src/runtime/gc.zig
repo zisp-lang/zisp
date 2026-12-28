@@ -69,14 +69,28 @@ pub const SIZE_CLASSES = [_]usize{ 16, 32, 64, 128 };
 /// The blocks one generation has reclaimed. Each generation keeps its
 /// own set, so an allocation into the tenured space never lands in a
 /// block the nursery gave up, and the other way round.
+/// Two or more reclaimed cells in a row, which a refill of the cons
+/// window takes whole. It is written over its first two cells.
+const FreeRun = extern struct {
+    marker: u64,
+    next: ?*FreeRun,
+    second_marker: u64,
+    cells: usize,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(FreeRun) <= 2 * CONS_BYTES);
+}
+
 const FreeLists = struct {
     objects: [SIZE_CLASSES.len + 1]?*FreeBlock = @splat(null),
     conses: ?*FreeCons = null,
+    cons_runs: ?*FreeRun = null,
     /// Payload bytes threaded onto the object lists.
     bytes: usize = 0,
     /// Blocks on the object lists.
     blocks: usize = 0,
-    /// Cells on the cons list.
+    /// Cells on the cons list and in the runs.
     cells: usize = 0,
 
     fn clear(self: *FreeLists) void {
@@ -142,7 +156,17 @@ pub const MIN_PAYLOAD: usize = @max(@sizeOf(FreeBlock), ALIGNMENT);
 /// How much the nursery holds. Everything is allocated here first and a
 /// collection evacuates what survives, so this is also how much garbage a
 /// program may make between collections before one is due.
-pub const NURSERY_BYTES: usize = 1 << 20;
+pub const NURSERY_BYTES: usize = 8 << 20;
+
+/// How many nursery bytes a refill of the cons window reserves. Under
+/// torture it is one cell, so every cons is made by the runtime, where
+/// a collection can happen.
+pub const CONS_WINDOW_BYTES: usize = if (build_options.gc_torture > 0) CONS_BYTES else 8 << 10;
+
+/// Nursery cells reserved for conses, which native code takes by
+/// bumping `top` while it stays below `limit`. Both are zero when no
+/// cells are reserved.
+pub const ConsWindow = extern struct { top: usize = 0, limit: usize = 0 };
 
 /// Which generation an object lives in.
 pub const Generation = enum { nursery, tenured };
@@ -300,6 +324,10 @@ pub const Allocator = struct {
     /// because the nursery had nothing left, which is what makes a
     /// collection due before the next one.
     nursery_spilled: bool = false,
+    /// Set when the last sweep of the young cons region found most of it
+    /// dead, so collecting again as soon as it runs out costs less than
+    /// spilling conses into the tenured space.
+    young_conses_reclaimed: bool = false,
     regions: ?*Region = null,
     cons_regions: ?*Region = null,
     /// The region the last address looked up belonged to.
@@ -309,6 +337,13 @@ pub const Allocator = struct {
     by_address: std.ArrayListUnmanaged(*Region) = .empty,
     tenured_free: FreeLists = .{},
     nursery_free: FreeLists = .{},
+    cons_window: ConsWindow = .{},
+    /// How far through the window allocations have been counted in the
+    /// stats.
+    cons_window_counted: usize = 0,
+    /// Whether the window's cells came from a run of reclaimed cells
+    /// rather than from the end of the nursery cons region.
+    cons_window_from_run: bool = false,
     stats: Stats = .{},
     /// How much may be handed out between collections. The default is
     /// what a program allocates in a fraction of a second, so a long run
@@ -325,6 +360,7 @@ pub const Allocator = struct {
     }
 
     pub fn deinit(self: *Allocator) void {
+        self.closeConsWindow();
         self.freeRegions(self.nursery_objects);
         self.freeRegions(self.nursery_conses);
         self.freeRegions(self.regions);
@@ -446,7 +482,6 @@ pub const Allocator = struct {
         size: usize,
     ) !?[]align(ALIGNMENT) u8 {
         if (self.nursery_capacity == 0) return null;
-        if (self.nurseryUsed() + size > self.nursery_capacity) return null;
         if (slot.* == null) {
             slot.* = try self.newRegion(contents, self.nursery_capacity, .nursery, null);
         }
@@ -508,6 +543,13 @@ pub const Allocator = struct {
     /// Move the cells the young cons list holds onto the tenured one,
     /// which is where they belong once the region they sit in is.
     fn handOverReclaimedCells(self: *Allocator) void {
+        while (self.nursery_free.cons_runs) |run| {
+            self.nursery_free.cons_runs = run.next;
+            const count = run.cells;
+            const start = @intFromPtr(run);
+            self.nursery_free.cells -= count;
+            for (0..count) |i| pushCons(&self.tenured_free, @ptrFromInt(start + i * CONS_BYTES));
+        }
         var cell = self.nursery_free.conses;
         var moved: usize = 0;
         while (cell) |block| : (cell = block.next) {
@@ -553,6 +595,7 @@ pub const Allocator = struct {
     /// Give the nursery back to its bump pointers. Everything still
     /// wanted has been copied out by the time this runs.
     pub fn resetNursery(self: *Allocator) void {
+        self.closeConsWindow();
         for ([_]?*Region{ self.nursery_objects, self.nursery_conses }) |maybe| {
             const region = maybe orelse continue;
             self.resetRegion(region);
@@ -599,6 +642,7 @@ pub const Allocator = struct {
             return self.stats.bytes_since_collection > self.collect_threshold;
         }
         if (!self.nursery_spilled) return false;
+        if (self.young_conses_reclaimed) return true;
         const since = @max(
             self.nursery_capacity / 2,
             self.stats.live_bytes / 4,
@@ -747,10 +791,21 @@ pub const Allocator = struct {
     /// Space for one cons. The nursery first, then the cons-only regions.
     pub fn allocCons(self: *Allocator) ![]align(ALIGNMENT) u8 {
         defer self.refreshFreeStats();
-        self.stats.generation += 1;
-        self.stats.bytes_since_collection += CONS_BYTES;
-        if (popCons(&self.nursery_free)) |bytes| return bytes;
-        if (try self.bumpNursery(&self.nursery_conses, .conses, CONS_BYTES)) |bytes| return bytes;
+        if (self.cons_window.top + CONS_BYTES > self.cons_window.limit) {
+            if (popCons(&self.nursery_free)) |bytes| {
+                self.countConses(1);
+                return bytes;
+            }
+            try self.refillConsWindow();
+        }
+        if (self.cons_window.top + CONS_BYTES <= self.cons_window.limit) {
+            const cell = self.cons_window.top;
+            self.cons_window.top += CONS_BYTES;
+            self.settleConsWindow();
+            const bytes: [*]align(ALIGNMENT) u8 = @ptrFromInt(cell);
+            return bytes[0..CONS_BYTES];
+        }
+        self.countConses(1);
         self.noteSpill();
         self.stats.live_bytes += CONS_BYTES;
         const bytes = popCons(&self.tenured_free) orelse
@@ -759,9 +814,83 @@ pub const Allocator = struct {
         return bytes;
     }
 
+    fn countConses(self: *Allocator, count: usize) void {
+        self.stats.generation += count;
+        self.stats.bytes_since_collection += count * CONS_BYTES;
+    }
+
+    /// Count the cells taken from the window since it was last counted.
+    pub fn settleConsWindow(self: *Allocator) void {
+        self.countConses((self.cons_window.top - self.cons_window_counted) / CONS_BYTES);
+        self.cons_window_counted = self.cons_window.top;
+    }
+
+    /// Give the cells the window has not handed out back to the nursery
+    /// cons region, which is what a collection or a sweep needs before
+    /// it reads the region.
+    pub fn closeConsWindow(self: *Allocator) void {
+        self.settleConsWindow();
+        const window = self.cons_window;
+        self.cons_window = .{};
+        self.cons_window_counted = 0;
+        if (window.limit == window.top) return;
+        if (self.cons_window_from_run) {
+            pushCellsAt(&self.nursery_free, window.top, (window.limit - window.top) / CONS_BYTES);
+            self.refreshFreeStats();
+            return;
+        }
+        const region = self.nursery_conses.?;
+        std.debug.assert(@intFromPtr(region.memory.ptr) + region.used == window.limit);
+        region.used -= window.limit - window.top;
+        self.stats.nursery_bytes = self.nurseryUsed();
+    }
+
+    /// Reserve nursery cells for the window: a run of reclaimed cells,
+    /// or else the next `CONS_WINDOW_BYTES` of the region, or as many as
+    /// it has left, or none.
+    fn refillConsWindow(self: *Allocator) !void {
+        self.closeConsWindow();
+        const used = if (self.nursery_conses) |region| region.used else 0;
+        const room = self.nursery_capacity -| used;
+        const want = @min(CONS_WINDOW_BYTES, room - room % CONS_BYTES);
+        if (self.nursery_free.cons_runs) |run| {
+            self.nursery_free.cons_runs = run.next;
+            self.nursery_free.cells -= run.cells;
+            self.refreshFreeStats();
+            return self.openConsWindow(@intFromPtr(run), run.cells * CONS_BYTES, true);
+        }
+        const bumped = if (want == 0) null else try self.bumpNursery(&self.nursery_conses, .conses, want) orelse
+            try self.bumpNursery(&self.nursery_conses, .conses, CONS_BYTES);
+        if (bumped) |bytes| self.openConsWindow(@intFromPtr(bytes.ptr), bytes.len, false);
+    }
+
+    fn openConsWindow(self: *Allocator, start: usize, bytes: usize, from_run: bool) void {
+        self.cons_window = .{ .top = start, .limit = start + bytes };
+        self.cons_window_counted = start;
+        self.cons_window_from_run = from_run;
+    }
+
+    /// Put the `count` reclaimed cells from `start` on `lists`: one cell
+    /// on the cell list, more as a run.
+    fn pushCellsAt(lists: *FreeLists, start: usize, count: usize) void {
+        if (count == 0) return;
+        const cell: [*]align(ALIGNMENT) u8 = @ptrFromInt(start);
+        if (count == 1) return pushCons(lists, cell);
+        const run: *FreeRun = @ptrCast(@alignCast(cell));
+        run.* = .{ .marker = POISON, .next = lists.cons_runs, .second_marker = POISON, .cells = count };
+        lists.cons_runs = run;
+        lists.cells += count;
+    }
+
     pub fn freeCons(self: *Allocator, memory: []align(ALIGNMENT) u8) void {
         defer self.refreshFreeStats();
         poison(memory.ptr, CONS_BYTES);
+        if (@intFromPtr(memory.ptr) + CONS_BYTES == self.cons_window.top) {
+            self.settleConsWindow();
+            self.cons_window.top -= CONS_BYTES;
+            self.cons_window_counted = self.cons_window.top;
+            return;
+        }
         if (self.inNursery(@intFromPtr(memory.ptr))) {
             pushCons(&self.nursery_free, memory.ptr);
             return;
@@ -986,6 +1115,7 @@ pub const Allocator = struct {
     pub const Extent = enum { nursery, everything };
 
     pub fn sweep(self: *Allocator, extent: Extent, finalizer: ?Finalizer) void {
+        self.closeConsWindow();
         self.nursery_free.clear();
         self.nursery_spilled = false;
         self.stats.bytes_since_collection = 0;
@@ -1013,6 +1143,7 @@ pub const Allocator = struct {
                 self.resetRegion(current);
                 break :blk 0;
             };
+            self.young_conses_reclaimed = live * 2 < current.memory.len;
             self.retireCrowdedNursery(current, live);
         }
         self.stats.nursery_bytes = self.nurseryUsed();
@@ -1084,18 +1215,31 @@ pub const Allocator = struct {
     fn sweepConses(self: *Allocator, region: *Region) usize {
         var live: usize = 0;
         var offset: usize = 0;
+        // A young region's dead cells are gathered in runs, which the
+        // cons window takes whole.
+        const runs = region.generation == .nursery and !self.quarantine;
+        var run_start: usize = 0;
+        var run_cells: usize = 0;
         while (offset < region.used) : (offset += CONS_BYTES) {
             const cell: [*]align(ALIGNMENT) u8 = @alignCast(region.memory.ptr + offset);
             if (region.isMarked(@intFromPtr(cell))) {
                 live += CONS_BYTES;
                 if (region.generation == .tenured) self.stats.live_bytes += CONS_BYTES;
+                pushCellsAt(self.listsFor(region), run_start, run_cells);
+                run_cells = 0;
                 continue;
             }
             markReclaimedCons(cell);
             poison(cell, CONS_BYTES);
             if (self.quarantine) continue;
-            pushCons(self.listsFor(region), cell);
+            if (!runs) {
+                pushCons(self.listsFor(region), cell);
+                continue;
+            }
+            if (run_cells == 0) run_start = @intFromPtr(cell);
+            run_cells += 1;
         }
+        pushCellsAt(self.listsFor(region), run_start, run_cells);
         @memset(region.marks, 0);
         return live;
     }

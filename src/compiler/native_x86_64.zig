@@ -50,11 +50,15 @@ pub fn enter() callconv(.naked) void {
             \\pushq %%r12
             \\pushq %%r13
             \\pushq %%r14
+            \\pushq %%r15
+            \\subq $8, %%rsp
             \\movq %%rdi, %%rbx
             \\movq %%rsi, %%r12
             \\movq {d}(%%rbx), %%r13
             \\movq {d}(%%rbx), %%r14
             \\callq *%%rdx
+            \\addq $8, %%rsp
+            \\popq %%r15
             \\popq %%r14
             \\popq %%r13
             \\popq %%r12
@@ -252,6 +256,21 @@ pub const Assembler = struct {
     /// Load the word `disp` bytes from the address in `base`.
     pub fn loadField(self: *Assembler, dst: u8, base: u8, disp: i9) !void {
         try self.code.load(phys(dst), .{ .base = phys(base), .disp = disp });
+    }
+
+    /// Make a cons of `car` and `cdr` in `dst` from the heap's cons
+    /// window, or go to `slow` when the window has no cell left.
+    pub fn allocCons(self: *Assembler, dst: u8, car: u8, cdr: u8, slow: u32) !void {
+        const d = phys(dst);
+        try self.code.load(.r15, ctx(offsets.cons_window));
+        try self.code.load(d, .{ .base = .r15 });
+        try self.code.aluImm(.add, d, 16);
+        try self.code.aluLoad(.cmp, d, .{ .base = .r15, .disp = 8 });
+        try self.jcc(.a, slow);
+        try self.code.store(.{ .base = .r15 }, d);
+        try self.code.store(.{ .base = d, .disp = -16 }, phys(car));
+        try self.code.store(.{ .base = d, .disp = -8 }, phys(cdr));
+        try self.code.lea(d, .{ .base = d, .disp = offsets.cons_tag - 16 });
     }
 
     pub fn storeAbs(self: *Assembler, src: u8, address: Ref) !void {

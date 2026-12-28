@@ -12,6 +12,8 @@ const symbol_mod = zisp.symbol;
 const Evaluator = zisp.eval.Evaluator;
 
 const corpus_path = "tests/lisp/macro-cache-gc.lisp";
+/// The nursery size the corpus's figures are worked out for.
+const corpus_nursery_bytes = 1 << 20;
 const expected_checks = 5;
 
 const Fixture = struct {
@@ -32,6 +34,7 @@ const Fixture = struct {
         };
         try symbol_mod.initStandardSymbols(&fx.interner);
         fx.heap = zisp.Heap.init(fx.arena.allocator());
+        fx.heap.objects.nursery_capacity = corpus_nursery_bytes;
         fx.ev = Evaluator.init(allocator, &fx.heap, &fx.interner);
         fx.ev.out = &fx.aw.writer;
         fx.ev.io = testing.io;

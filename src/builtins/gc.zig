@@ -182,6 +182,7 @@ fn sleepNanosecondsFn(p: *anyopaque, args: []const Value) Error!Value {
 fn roomFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 0) return Error.WrongArgCount;
+    ev.heap.objects.closeConsWindow();
     const stats = ev.heap.objects.stats;
 
     const entries = [_]struct { name: []const u8, count: u64 }{

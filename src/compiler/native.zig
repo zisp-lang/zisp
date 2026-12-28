@@ -44,6 +44,8 @@ pub const Context = extern struct {
     /// that made the latest runtime call.
     fp: usize = 0,
     frame: usize = 0,
+    /// The heap's `gc.ConsWindow`, which native code makes conses from.
+    cons_window: usize,
 };
 
 /// A native function's value, and what `status` says it is.
@@ -1049,8 +1051,9 @@ fn Lowering(comptime A: type) type {
                     const a = try self.use(self.operand(inst, 0), t0);
                     const c = try self.use(self.operand(inst, 1), t1);
                     const slow = try self.asm_.newLabel();
-                    try self.asm_.jump(slow);
-                    try self.slowPath(inst, p, slow, .{ a, c }, 2, null);
+                    const r = self.targetApart(inst.result, a, c);
+                    try self.asm_.allocCons(r, a, c, slow);
+                    try self.finishSlow(inst, p, slow, r, .{ a, c }, 2, null);
                 },
                 .check_type => try self.checkType(inst, p),
                 .load_global, .load_function => {
@@ -1351,11 +1354,13 @@ pub const offsets = struct {
     pub const primary = @offsetOf(Context, "primary");
     pub const retarget = @offsetOf(Context, "retarget");
     pub const entry = @offsetOf(Context, "entry");
+    pub const cons_window = @offsetOf(Context, "cons_window");
     pub const fp = @offsetOf(Context, "fp");
     pub const frame = @offsetOf(Context, "frame");
     pub const function_entry = @offsetOf(function.HeapFunction, "native_entry");
     pub const function_arity = @offsetOf(function.HeapFunction, "native_arity");
     pub const heap_tag: comptime_int = @backingInt(value.Tag.heap);
+    pub const cons_tag: comptime_int = @backingInt(value.Tag.cons);
     pub const function_type: comptime_int = @backingInt(heap.HeapType.function);
 };
 

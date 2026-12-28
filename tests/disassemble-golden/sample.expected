@@ -31,8 +31,12 @@ Source: sample.lisp
    33  LOAD_CONST 7  ; constant 7
    34  LOAD_LOCAL 2  ; KEPT
    35  CALL_GLOBAL 8 1 single 3  ; constant 8, line 10
-   38  CALL_GLOBAL 9 4 multiple 4  ; constant 9, line 10
-   41  RETURN_MV
+   38  LOAD_NIL
+   39  CONS
+   40  CONS
+   41  CONS
+   42  CONS
+   43  RETURN
 Constants:
     0  NUMBERP
     1  REMOVE-IF-NOT
@@ -43,4 +47,3 @@ Constants:
     6  :TOTAL
     7  :KEPT
     8  LENGTH
-    9  LIST
