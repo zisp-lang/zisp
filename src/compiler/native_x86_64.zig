@@ -459,6 +459,15 @@ pub const Assembler = struct {
     pub fn callGlobal(self: *Assembler, cell: Ref, argc: u32, slot: u32, slow: u32, tail: ?native.Retarget) !void {
         try self.movRef(.rax, cell);
         try self.code.load(.rax, .{ .base = .rax });
+        try self.callLoaded(argc, slot, slow, tail);
+    }
+
+    pub fn callValue(self: *Assembler, callee: u8, argc: u32, slot: u32, slow: u32, tail: ?native.Retarget) !void {
+        if (phys(callee) != .rax) try self.code.mov(.rax, phys(callee));
+        try self.callLoaded(argc, slot, slow, tail);
+    }
+
+    fn callLoaded(self: *Assembler, argc: u32, slot: u32, slow: u32, tail: ?native.Retarget) !void {
         try self.code.mov(.r11, .rax);
         try self.code.aluImm(.@"and", .r11, 7);
         try self.code.aluImm(.cmp, .r11, offsets.heap_tag);
@@ -524,11 +533,12 @@ pub const Assembler = struct {
     /// Call the function in `symbol`'s cell through the runtime, with
     /// the arguments in the slots from `slot`. The slot before them,
     /// which a direct call puts the callee in, gets NIL.
-    pub fn callSlow(self: *Assembler, symbol: Ref, argc: u32, slot: u32, multiple: bool) !void {
+    pub fn callSlow(self: *Assembler, symbol: ?Ref, argc: u32, slot: u32, multiple: bool) !void {
+        if (symbol == null) try self.code.load(.rsi, slotMem(slot - 1));
         try self.code.store(slotMem(slot - 1), nil);
         try self.noteFrame();
         try self.code.mov(.rdi, context);
-        try self.movRef(.rsi, symbol);
+        if (symbol) |sym| try self.movRef(.rsi, sym);
         try self.code.lea(.rdx, slotMem(slot));
         try self.movImm(.rcx, argc);
         try self.movImm(.r8, @intFromBool(multiple));

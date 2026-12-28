@@ -467,9 +467,19 @@ pub const Assembler = struct {
     /// to `slow`. A tail call moves the arguments to the frame's first
     /// slots and jumps, so the callee's frame replaces this one.
     pub fn callGlobal(self: *Assembler, cell: Ref, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
-        const untag = -@as(i9, offsets.heap_tag);
         try self.loadLiteral(.x16, cell);
         try self.emit(a.ldr(.x16, .x16, 0));
+        try self.callLoaded(argc, slot, slow, tail);
+    }
+
+    /// `callGlobal` for the function in `callee`.
+    pub fn callValue(self: *Assembler, callee: u8, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
+        if (phys(callee) != .x16) try self.emit(a.mov(.x16, phys(callee)));
+        try self.callLoaded(argc, slot, slow, tail);
+    }
+
+    fn callLoaded(self: *Assembler, argc: u32, slot: u32, slow: u32, tail: ?Retarget) !void {
+        const untag = -@as(i9, offsets.heap_tag);
         try self.emit(a.andImm(.x17, .x16, 7).?);
         try self.emit(a.cmpImm(.x17, offsets.heap_tag));
         try self.branchTo(slow, .{ .b_cond = .ne });
@@ -536,13 +546,15 @@ pub const Assembler = struct {
     }
 
     /// Call the function in `symbol`'s cell through the runtime, with
-    /// the arguments in the slots from `slot`. The slot before them,
-    /// which a direct call puts the callee in, gets NIL.
-    pub fn callSlow(self: *Assembler, symbol: Ref, argc: u32, slot: u32, multiple: bool) !void {
+    /// the arguments in the slots from `slot`, or with no symbol the
+    /// function in the slot before them. That slot, which a direct call
+    /// puts the callee in, gets NIL.
+    pub fn callSlow(self: *Assembler, symbol: ?Ref, argc: u32, slot: u32, multiple: bool) !void {
+        if (symbol == null) try self.emit(a.ldr(.x1, frame, slotOffset(slot - 1)));
         try self.emit(a.str(nil, frame, slotOffset(slot - 1)));
         try self.noteFrame();
         try self.emit(a.mov(.x0, context));
-        try self.loadLiteral(.x1, symbol);
+        if (symbol) |sym| try self.loadLiteral(.x1, sym);
         try self.addLarge(.x2, frame, @as(u64, slot) * 8);
         try self.emit(a.movz(.x3, @intCast(argc), 0));
         try self.emit(a.movz(.x4, @intFromBool(multiple), 0));

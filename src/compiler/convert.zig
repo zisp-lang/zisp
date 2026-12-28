@@ -356,6 +356,7 @@ pub const Converter = struct {
     sym_apply: Value = undefined,
     sym_list: Value = undefined,
     sym_list_star: Value = undefined,
+    sym_mapcar: Value = undefined,
     sym_quote: Value = undefined,
     sym_block: Value = undefined,
     sym_return_from: Value = undefined,
@@ -372,6 +373,7 @@ pub const Converter = struct {
         self.sym_apply = try ev.interner.intern("APPLY");
         self.sym_list = try ev.interner.intern("LIST");
         self.sym_list_star = try ev.interner.intern("LIST*");
+        self.sym_mapcar = try ev.interner.intern("MAPCAR");
         self.sym_quote = try ev.interner.intern("QUOTE");
         self.sym_block = try ev.interner.intern("BLOCK");
         self.sym_return_from = try ev.interner.intern("RETURN-FROM");
@@ -779,6 +781,9 @@ pub const Converter = struct {
                 if (try self.inlineCall(head, expansion, args)) |expanded| return expanded;
             }
         }
+        if (self.policy.speed >= 1 and head.equalsRaw(self.sym_mapcar) and listLength(args) == 2) {
+            return self.convert(try self.mapcarLoop(heap.car(args), heap.car(heap.cdr(args))));
+        }
         const nodes = try self.convertArgs(args);
         if (self.policy.speed >= 1) {
             for (primitives, 0..) |p, i| {
@@ -792,6 +797,9 @@ pub const Converter = struct {
             if (head.equalsRaw(self.sym_list_star) and nodes.len > 1) return self.consChain(nodes[0 .. nodes.len - 1], nodes[nodes.len - 1]);
         }
         if (head.equalsRaw(self.sym_funcall) and nodes.len >= 1) {
+            if (self.policy.speed >= 1 and nodes[0].* == .function_ref) {
+                return self.node(.{ .call_global = .{ .sym = nodes[0].function_ref, .args = nodes[1..], .form = form } });
+            }
             return self.node(.{ .call = .{ .callee = nodes[0], .args = nodes[1..], .form = form } });
         }
         if (head.equalsRaw(self.sym_apply) and nodes.len >= 2) {
@@ -812,6 +820,40 @@ pub const Converter = struct {
             folded = try self.node(.{ .primitive = .{ .op = op, .args = pair } });
         }
         return folded;
+    }
+
+    /// `(mapcar function list)` as a loop that pushes each result and
+    /// reverses the results at the end. A function named by `function`
+    /// and a symbol is called directly.
+    fn mapcarLoop(self: *Converter, mapped: Value, list: Value) Error!Value {
+        const in = self.ev.interner;
+        const acc = try self.keep(try in.makeUninterned("RESULTS"));
+        const rest = try self.keep(try in.makeUninterned("REST"));
+        const named = mapped.isCons() and heap.car(mapped).equalsRaw(self.sym_function) and
+            heap.cdr(mapped).isCons() and heap.car(heap.cdr(mapped)).isSymbol();
+        const callee = if (named) mapped else try self.keep(try in.makeUninterned("FUNCTION"));
+        const call = try self.listOf(&.{ self.sym_funcall, callee, try self.listOf(&.{ try in.intern("CAR"), rest }) });
+        const push = try self.listOf(&.{ try in.intern("SETQ"), acc, try self.listOf(&.{ try in.intern("CONS"), call, acc }) });
+        const step = try self.listOf(&.{ rest, list, try self.listOf(&.{ try in.intern("CDR"), rest }) });
+        const end = try self.listOf(&.{ try self.listOf(&.{ try in.intern("NULL"), rest }), try self.listOf(&.{ try in.intern("NREVERSE"), acc }) });
+        const loop = try self.listOf(&.{ try in.intern("DO"), try self.listOf(&.{step}), end, push });
+        const acc_binding = try self.listOf(&.{ acc, value.NIL });
+        const bindings = if (named)
+            try self.listOf(&.{acc_binding})
+        else
+            try self.listOf(&.{ try self.listOf(&.{ callee, mapped }), acc_binding });
+        return self.listOf(&.{ try in.intern("LET"), bindings, loop });
+    }
+
+    fn listLength(list: Value) usize {
+        var count: usize = 0;
+        var rest = list;
+        while (rest.isCons()) : (rest = heap.cdr(rest)) count += 1;
+        return count;
+    }
+
+    fn listOf(self: *Converter, items: []const Value) Error!Value {
+        return self.keep(try self.ev.heap.list(items));
     }
 
     /// `(cons a (cons b ... tail))` for the items `a b ...`, which

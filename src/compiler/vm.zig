@@ -529,14 +529,20 @@ pub const VM = struct {
         };
     }
 
-    fn nativeCall(context: *native.Context, sym_raw: u64, args: [*]Value, count_word: u64, multiple: u64) callconv(.c) native.Result {
+    /// Call, from native code, the global function a symbol names, or a
+    /// function native code holds.
+    fn nativeCall(context: *native.Context, designator_raw: u64, args: [*]Value, count_word: u64, multiple: u64) callconv(.c) native.Result {
         const count: usize = @intCast(count_word);
         const vm, const ev = nativeMachine(context, args + count);
         const mark = beginNativeCall(context, vm, ev);
         defer endNativeCall(ev, mark);
-        const sym: Value = .{ .raw = sym_raw };
-        const callee = symbol_mod.symbol(sym).function_cell;
-        if (callee.equalsRaw(value.SPECIAL_UNBOUND)) return nativeFailed(context, ev.unbound(sym, Error.UnboundFunction));
+        const designator: Value = .{ .raw = designator_raw };
+        var callee = designator;
+        if (designator.isSymbol()) {
+            callee = symbol_mod.symbol(designator).function_cell;
+            if (callee.equalsRaw(value.SPECIAL_UNBOUND)) return nativeFailed(context, ev.unbound(designator, Error.UnboundFunction));
+        }
+        if (!function.isFunction(callee)) return nativeFailed(context, ev.typeMismatch(callee, "FUNCTION"));
         ev.call_form = .{ .raw = 0 };
         const result = ev.callFunction(callee, args[0..count]) catch |err| return nativeFailed(context, err);
         if (multiple != 0) return .{ .value = result.raw, .status = native.Status.multiple };

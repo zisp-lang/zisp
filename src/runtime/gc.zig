@@ -792,9 +792,11 @@ pub const Allocator = struct {
     pub fn allocCons(self: *Allocator) ![]align(ALIGNMENT) u8 {
         defer self.refreshFreeStats();
         if (self.cons_window.top + CONS_BYTES > self.cons_window.limit) {
-            if (popCons(&self.nursery_free)) |bytes| {
-                self.countConses(1);
-                return bytes;
+            if (self.nursery_free.cons_runs == null) {
+                if (popCons(&self.nursery_free)) |bytes| {
+                    self.countConses(1);
+                    return bytes;
+                }
             }
             try self.refillConsWindow();
         }

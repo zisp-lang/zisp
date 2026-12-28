@@ -316,6 +316,24 @@
 (and (eql (native-float-array-sum (make-array 2 :element-type 'single-float :initial-element 1.5)) 3.0)
      (eq (handler-case (native-float-array-sum (vector 1 2)) (type-error () 'not-float)) 'not-float))
 
+;; funcall of a function value, directly when it has machine code taking
+;; that many arguments, and through the runtime otherwise
+(native-corpus-define 'native-funcall '(lambda (f x) (list (funcall f x))))
+(native-corpus-define 'native-funcall-tail '(lambda (f x) (funcall f x)))
+(equal (list (native-funcall #'native-corpus-car '(4)) (native-funcall #'1+ 1) (native-funcall 'car '(5))
+             (native-funcall (lambda (y) (* y 3)) 2) (native-funcall-tail #'native-corpus-car '(6)) (native-funcall-tail #'1+ 6))
+       '((4) (2) (5) (6) 6 7))
+(equal (mapcar (lambda (f) (handler-case (native-funcall f 1) (error (c) (type-of c))))
+               (list 5 'native-corpus-undefined #'cons))
+       '(type-error undefined-function program-error))
+
+;; mapcar of one list is a loop that calls a named function directly
+(native-corpus-define 'native-mapcar '(lambda (l) (mapcar #'native-corpus-car l)))
+(native-corpus-define 'native-mapcar-value '(lambda (f l) (mapcar f l)))
+(and (equal (native-mapcar '((1) (2) (3))) '(1 2 3)) (equal (native-mapcar nil) nil)
+     (equal (let ((n 10)) (native-mapcar-value (lambda (x) (+ x n)) '(1 2))) '(11 12))
+     (eq (handler-case (native-mapcar 5) (type-error () 'not-list)) 'not-list))
+
 ;; a form the backend does not handle keeps the function bytecode
 (not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (catch 'native-tag x))))
 (eql (native-corpus-bytecode 3) 3)

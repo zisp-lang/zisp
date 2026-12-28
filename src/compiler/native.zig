@@ -361,6 +361,10 @@ const Plan = struct {
                         .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len)) + 1),
                         .multiple => return false,
                     },
+                    .call => switch (inst.mode) {
+                        .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len))),
+                        .multiple => return false,
+                    },
                     else => return false,
                 }
             }
@@ -520,7 +524,7 @@ const Plan = struct {
             while (out.next()) |v| self.end[v] = @max(self.end[v], self.block_end[b]);
         }
         for (f.insts.items, 0..) |*inst, id| {
-            if (self.pos[id] != NONE and inst.op == .call_global and !inst.erased) try self.calls.append(self.arena, self.pos[id]);
+            if (self.pos[id] != NONE and (inst.op == .call_global or inst.op == .call) and !inst.erased) try self.calls.append(self.arena, self.pos[id]);
         }
     }
 
@@ -638,7 +642,7 @@ const Plan = struct {
         for (self.f.blocks.items[b].insts.items) |id| {
             const inst = &self.f.insts.items[id];
             if (inst.erased or self.fused[id]) continue;
-            if (inst.op == .call_global) return true;
+            if (inst.op == .call_global or inst.op == .call) return true;
             if (inst.result != NONE and inst.op != .param and self.loc[inst.result] == .slot) return true;
         }
         return false;
@@ -883,7 +887,10 @@ const Stub = union(enum) {
         if_false: u32 = NONE,
         setup: bool = false,
     },
-    call_slow: struct { label: u32, symbol: Value, argc: u32, multiple: bool, done: u32 },
+    /// A call through the runtime, of the function in `symbol`'s cell
+    /// or, with no symbol, of the function in the slot before the
+    /// arguments.
+    call_slow: struct { label: u32, symbol: ?Value, argc: u32, multiple: bool, done: u32 },
     retarget: struct { labels: Retarget, argc: u32, slot: u32 },
     primary: struct { label: u32, resume_at: u32 },
     edge: struct { label: u32, from: BlockId, to: BlockId },
@@ -1195,6 +1202,7 @@ fn Lowering(comptime A: type) type {
                     try self.keep(inst.result, r);
                 },
                 .call_global => if (vectorAccess(inst)) |access| try self.inlineAccess(inst, access) else try self.callGlobal(inst),
+                .call => try self.callGlobal(inst),
                 .jump => {
                     const to = inst.targets[0];
                     try self.parallelMove(try self.edgeMoves(b, to));
@@ -1295,14 +1303,17 @@ fn Lowering(comptime A: type) type {
             try self.asm_.bind(done);
         }
 
+        /// A `call_global`, or a `call` of the function its first operand
+        /// is, which goes in the slot before the arguments.
         fn callGlobal(self: *Self, inst: *const ir.Inst) !void {
             const slot = self.argSlot();
+            const by_value = inst.op == .call;
+            const first: u32 = if (by_value) 0 else 1;
             for (inst.operands, 0..) |_, i| {
                 const r = try self.use(self.operand(inst, i), t0);
-                try self.asm_.storeSlot(r, slot + 1 + @as(u32, @intCast(i)));
+                try self.asm_.storeSlot(r, slot + first + @as(u32, @intCast(i)));
             }
-            const sym = symbol_mod.symbol(inst.k);
-            const argc: u32 = @intCast(inst.operands.len);
+            const argc: u32 = @intCast(inst.operands.len - (1 - first));
             const slow = try self.asm_.newLabel();
             const done = try self.asm_.newLabel();
             const tail = inst.mode == .tail;
@@ -1311,13 +1322,18 @@ fn Lowering(comptime A: type) type {
                 detour = .{ .entered = try self.asm_.newLabel(), .replaced = try self.asm_.newLabel() };
                 try self.stubs.append(self.plan.arena, .{ .retarget = .{ .labels = detour.?, .argc = argc, .slot = slot } });
             }
-            try self.asm_.callGlobal(.{ .kind = .cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.function_cell) }, argc, slot, slow, detour);
+            if (by_value) {
+                try self.asm_.callValue(try self.use(self.operand(inst, 0), t0), argc, slot, slow, detour);
+            } else {
+                const sym = symbol_mod.symbol(inst.k);
+                try self.asm_.callGlobal(.{ .kind = .cell, .operand = inst.k.raw, .bits = @intFromPtr(&sym.function_cell) }, argc, slot, slow, detour);
+            }
             if (!tail) {
                 try self.sites.append(self.plan.arena, .{ .offset = self.asm_.position(), .form = inst.form, .frame = slot + 1 });
                 try self.asm_.returnedFrom(slot);
             }
             try self.asm_.bind(done);
-            try self.stubs.append(self.plan.arena, .{ .call_slow = .{ .label = slow, .symbol = inst.k, .argc = argc, .multiple = tail, .done = done } });
+            try self.stubs.append(self.plan.arena, .{ .call_slow = .{ .label = slow, .symbol = if (by_value) null else inst.k, .argc = argc, .multiple = tail, .done = done } });
             if (tail) {
                 try self.asm_.epilogue();
                 return;
@@ -1402,7 +1418,8 @@ fn Lowering(comptime A: type) type {
                 },
                 .call_slow => |cs| {
                     try self.asm_.bind(cs.label);
-                    try self.asm_.callSlow(.{ .kind = .symbol, .operand = cs.symbol.raw, .bits = cs.symbol.raw }, cs.argc, self.argSlot() + 1, cs.multiple);
+                    const symbol: ?Ref = if (cs.symbol) |sym| .{ .kind = .symbol, .operand = sym.raw, .bits = sym.raw } else null;
+                    try self.asm_.callSlow(symbol, cs.argc, self.argSlot() + 1, cs.multiple);
                     try self.asm_.jump(cs.done);
                 },
                 .primary => |pr| {

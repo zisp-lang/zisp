@@ -123,6 +123,12 @@ test "reverse and nreverse work on every sequence kind" {
     try fx.expectErr(Error.WrongArgCount, "(reverse)");
 }
 
+test "nreverse of a list turns its own cells around" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectT("(let* ((l (list 1 2 3)) (r (nreverse l))) (and (equal r '(3 2 1)) (eq (cddr r) l)))");
+}
+
 test "concatenate builds a string, a list or a vector" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);

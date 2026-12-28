@@ -434,6 +434,19 @@ test "a sweep gathers dead young cells between survivors into a run the cons win
     try testing.expectEqual(@intFromPtr(dead.ptr) + gc.CONS_BYTES, @intFromPtr(last.ptr));
 }
 
+test "an empty cons window is refilled from a run of free cells before a single free cell is taken" {
+    var allocator = newNurseryAllocator();
+    defer allocator.deinit();
+    var cells: [6][]align(gc.ALIGNMENT) u8 = undefined;
+    for (&cells) |*cell| cell.* = try allocator.allocCons();
+    for ([_]usize{ 0, 2, 5 }) |i| _ = allocator.mark(@intFromPtr(cells[i].ptr));
+    allocator.sweep(.nursery, null);
+
+    try testing.expectEqual(cells[3].ptr, (try allocator.allocCons()).ptr);
+    try testing.expectEqual(cells[4].ptr, (try allocator.allocCons()).ptr);
+    try testing.expectEqual(cells[1].ptr, (try allocator.allocCons()).ptr);
+}
+
 test "a young cons region retired to the tenured space takes the cells of its runs with it" {
     var allocator = newNurseryAllocator();
     defer allocator.deinit();

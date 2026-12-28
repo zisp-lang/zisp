@@ -238,16 +238,33 @@ fn reverseFn(p: *anyopaque, args: []const Value) Error!Value {
     return buildLike(ev, args[0], elements.items);
 }
 
-/// `nreverse` reverses a vector or a string where it is, and gives a list
-/// back as a fresh one.
+/// `nreverse` reverses a proper list by turning its cells around, and a
+/// vector or a string where it is.
 fn nreverseFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
+    if (isProperList(args[0])) {
+        var reversed = value.NIL;
+        var rest = args[0];
+        while (rest.isCons()) {
+            const next = heap.cdr(rest);
+            heap.setCdr(ev.heap, rest, reversed);
+            reversed = rest;
+            rest = next;
+        }
+        return reversed;
+    }
     var elements: std.ArrayList(Value) = .empty;
     defer elements.deinit(ev.allocator);
     try collectElements(ev, args[0], &elements);
     std.mem.reverse(Value, elements.items);
     return replaceContents(ev, args[0], elements.items);
+}
+
+fn isProperList(list: Value) bool {
+    var rest = list;
+    while (rest.isCons()) rest = heap.cdr(rest);
+    return rest.equalsRaw(value.NIL);
 }
 
 /// `elements` stored over the elements of `seq`, which keeps its identity
