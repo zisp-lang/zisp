@@ -22,7 +22,28 @@ pub const Symbol = struct {
     /// evaluating a form finds it without a table lookup. The evaluator
     /// owns its type.
     special_form: ?*const anyopaque = null,
+    /// The last walk of its heap that descended into this symbol, as
+    /// `Heap.nextWalk` numbered it.
+    walk: u64 = 0,
+    /// The name as a Lisp string once `nameString` has made it, or 0.
+    name_string: Value = .{ .raw = 0 },
 };
+
+/// The symbol's name as a Lisp string, made on the first call and the
+/// same string on every later one.
+pub fn nameString(h: *heap.Heap, v: Value) !Value {
+    const sym = symbol(v);
+    if (sym.name_string.raw == 0) sym.name_string = try h.allocString(sym.name);
+    return sym.name_string;
+}
+
+/// Record that `walk` has descended into `sym`, and say whether it had
+/// already.
+pub fn visitOnce(sym: *Symbol, walk: u64) bool {
+    if (sym.walk == walk) return false;
+    sym.walk = walk;
+    return true;
+}
 
 pub const CL_PACKAGE_NAME = "COMMON-LISP";
 pub const CL_USER_PACKAGE_NAME = "COMMON-LISP-USER";

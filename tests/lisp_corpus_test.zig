@@ -102,7 +102,7 @@ test "compile corpus" {
 
 test "native code corpus" {
     const checked = try runCorpus("native", @embedFile("lisp/native-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 209), checked);
+    try testing.expectEqual(@as(u32, 212), checked);
 }
 
 test "eval and compile corpus" {
@@ -240,7 +240,7 @@ test "do and do* corpus" {
 
 test "list and plist corpus" {
     const checked = try runCorpus("list", @embedFile("lisp/list-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 104), checked);
+    try testing.expectEqual(@as(u32, 109), checked);
 }
 
 test "sequence corpus" {

@@ -32,7 +32,7 @@ pub const Evacuator = struct {
     worklist: std.ArrayListUnmanaged(Value) = .empty,
     frames: std.ArrayListUnmanaged(*env_mod.Frame) = .empty,
     visited_frames: std.AutoHashMapUnmanaged(usize, void) = .empty,
-    visited_symbols: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    walk: u64,
     /// Hash tables whose keys the copy moved, so their buckets no longer
     /// match the addresses they were built from.
     rehash: std.ArrayListUnmanaged(Value) = .empty,
@@ -49,14 +49,13 @@ pub const Evacuator = struct {
     copied: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, h: *Heap) Evacuator {
-        return .{ .allocator = allocator, .heap = h };
+        return .{ .allocator = allocator, .heap = h, .walk = h.nextWalk() };
     }
 
     pub fn deinit(self: *Evacuator) void {
         self.worklist.deinit(self.allocator);
         self.frames.deinit(self.allocator);
         self.visited_frames.deinit(self.allocator);
-        self.visited_symbols.deinit(self.allocator);
         self.rehash.deinit(self.allocator);
         self.moved_conses.deinit(self.allocator);
         self.visited.deinit(self.allocator);
@@ -197,12 +196,12 @@ pub const Evacuator = struct {
     }
 
     fn visitSymbol(self: *Evacuator, v: Value) Error!void {
-        const slot = try self.visited_symbols.getOrPut(self.allocator, v.raw);
-        if (slot.found_existing) return;
         const sym = symbol_mod.symbol(v);
+        if (!symbol_mod.visitOnce(sym, self.walk)) return;
         try self.update(&sym.value_cell);
         try self.update(&sym.function_cell);
         try self.update(&sym.plist);
+        try self.update(&sym.name_string);
     }
 
     /// Update the slots of one already-copied object.

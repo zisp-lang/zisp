@@ -978,6 +978,18 @@ test "expt with an integer power stays exact" {
     try fx.expectFix("(integer-length (expt 2 1000))", 1001);
 }
 
+test "integer arithmetic on numbers of more than 4096 bits" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    try fx.expectFix("(integer-length (+ (expt 2 5000) (expt 2 5000)))", 5002);
+    try fx.expectFix("(integer-length (- (expt 2 5000) (- (expt 2 5000))))", 5002);
+    try fx.expectT("(minusp (- (expt 2 5000)))");
+    try fx.expectFix("(integer-length (* (expt 2 5000) (expt 2 5000)))", 10001);
+    try fx.expectFix("(integer-length (truncate (expt 2 5000) 3))", 4999);
+    try fx.expectFix("(integer-length (gcd (expt 2 5000) (* 3 (expt 2 4999))))", 5000);
+    try fx.expectPrints("(/ (expt 2 5000) (expt 2 4999))", "2");
+}
+
 test "expt with a non-integer power goes through the complex plane" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);

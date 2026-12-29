@@ -14,6 +14,7 @@ const Heap = heap.Heap;
 const Limb = std.math.big.Limb;
 const Const = std.math.big.int.Const;
 const Managed = std.math.big.int.Managed;
+const Mutable = std.math.big.int.Mutable;
 
 pub fn isInteger(v: Value) bool {
     return v.isFixnum() or heap.isBignum(v);
@@ -37,10 +38,33 @@ pub fn fromI128(h: *Heap, n: i128) !Value {
     if (n >= value.FIXNUM_MIN and n <= value.FIXNUM_MAX) {
         return Value.fromFixnum(@intCast(n));
     }
-    var managed = try Managed.initSet(h.storage, n);
-    defer managed.deinit();
-    return h.allocBignum(managed.toConst());
+    var limbs: [std.math.big.int.calcTwosCompLimbCount(128)]Limb = undefined;
+    return h.allocBignum(Mutable.init(&limbs, n).toConst());
 }
+
+const stack_limbs = 64;
+
+/// Limbs for the result and working space of one operation: on the stack
+/// when `stack_limbs` is enough, otherwise from heap storage.
+const Limbs = struct {
+    stack: [stack_limbs]Limb = undefined,
+    used: usize = 0,
+    owned: ?[]Limb = null,
+
+    fn take(self: *Limbs, h: *Heap, count: usize) ![]Limb {
+        if (self.owned == null and self.used + count <= stack_limbs) {
+            defer self.used += count;
+            return self.stack[self.used..][0..count];
+        }
+        std.debug.assert(self.owned == null);
+        self.owned = try h.storage.alloc(Limb, count);
+        return self.owned.?;
+    }
+
+    fn release(self: *Limbs, h: *Heap) void {
+        if (self.owned) |owned| h.storage.free(owned);
+    }
+};
 
 /// Store a computed big integer, narrowing to a fixnum when it fits.
 pub fn normalize(h: *Heap, n: Const) !Value {
@@ -102,16 +126,19 @@ fn binary(h: *Heap, op: Op, a: Value, b: Value) Error!Value {
     }
     var lhs_scratch = Scratch{};
     var rhs_scratch = Scratch{};
-    var lhs = try lhs_scratch.view(a).toManaged(h.storage);
-    defer lhs.deinit();
-    var rhs = try rhs_scratch.view(b).toManaged(h.storage);
-    defer rhs.deinit();
-    var out = try Managed.init(h.storage);
-    defer out.deinit();
+    const lhs = lhs_scratch.view(a);
+    const rhs = rhs_scratch.view(b);
+    const count = switch (op) {
+        .add, .sub => @max(lhs.limbs.len, rhs.limbs.len) + 1,
+        .mul => lhs.limbs.len + rhs.limbs.len + 1,
+    };
+    var limbs = Limbs{};
+    defer limbs.release(h);
+    var out = Mutable.init(try limbs.take(h, count), 0);
     switch (op) {
-        .add => try out.add(&lhs, &rhs),
-        .sub => try out.sub(&lhs, &rhs),
-        .mul => try out.mul(&lhs, &rhs),
+        .add => out.add(lhs, rhs),
+        .sub => out.sub(lhs, rhs),
+        .mul => out.mulNoAlias(lhs, rhs, h.storage),
     }
     return normalize(h, out.toConst());
 }
@@ -159,15 +186,16 @@ pub fn divTrunc(h: *Heap, a: Value, b: Value) Error!Value {
     }
     var lhs_scratch = Scratch{};
     var rhs_scratch = Scratch{};
-    var lhs = try lhs_scratch.view(a).toManaged(h.storage);
-    defer lhs.deinit();
-    var rhs = try rhs_scratch.view(b).toManaged(h.storage);
-    defer rhs.deinit();
-    var quotient = try Managed.init(h.storage);
-    defer quotient.deinit();
-    var remainder = try Managed.init(h.storage);
-    defer remainder.deinit();
-    try quotient.divTrunc(&remainder, &lhs, &rhs);
+    const lhs = lhs_scratch.view(a);
+    const rhs = rhs_scratch.view(b);
+    const quotient_len = lhs.limbs.len + 1;
+    const remainder_len = rhs.limbs.len + 1;
+    var limbs = Limbs{};
+    defer limbs.release(h);
+    const all = try limbs.take(h, quotient_len + remainder_len + std.math.big.int.calcDivLimbsBufferLen(lhs.limbs.len, rhs.limbs.len));
+    var quotient = Mutable.init(all[0..quotient_len], 0);
+    var remainder = Mutable.init(all[quotient_len..][0..remainder_len], 0);
+    quotient.divTrunc(&remainder, lhs, rhs, all[quotient_len + remainder_len ..]);
     return normalize(h, quotient.toConst());
 }
 
@@ -189,13 +217,14 @@ pub fn gcd(h: *Heap, a: Value, b: Value) Error!Value {
     if (isZero(b)) return absOf(h, a);
     var lhs_scratch = Scratch{};
     var rhs_scratch = Scratch{};
-    var lhs = try lhs_scratch.view(a).abs().toManaged(h.storage);
-    defer lhs.deinit();
-    var rhs = try rhs_scratch.view(b).abs().toManaged(h.storage);
-    defer rhs.deinit();
-    var out = try Managed.init(h.storage);
-    defer out.deinit();
-    try out.gcd(&lhs, &rhs);
+    const lhs = lhs_scratch.view(a).abs();
+    const rhs = rhs_scratch.view(b).abs();
+    var limbs = Limbs{};
+    defer limbs.release(h);
+    var out = Mutable.init(try limbs.take(h, @max(lhs.limbs.len, rhs.limbs.len) + 1), 0);
+    var working = std.array_list.Managed(Limb).init(h.storage);
+    defer working.deinit();
+    try out.gcd(lhs, rhs, &working);
     return normalize(h, out.toConst());
 }
 

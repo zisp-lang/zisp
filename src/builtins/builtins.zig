@@ -132,6 +132,7 @@ pub fn registerNatives(ev: *Evaluator) !void {
     _ = try ev.defineNative("LIST", &listFn);
     _ = try ev.defineNative("LIST*", &listStarFn);
     _ = try ev.defineNative("APPEND", &appendFn);
+    _ = try ev.defineNative("NCONC", &nconcFn);
     _ = try ev.defineNative("LENGTH", &lengthFn);
 
     _ = try ev.defineNative("EQ", &eqFn);
@@ -940,6 +941,22 @@ fn appendFn(p: *anyopaque, args: []const Value) Error!Value {
     return result;
 }
 
+fn nconcFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    var result = value.NIL;
+    var tail = value.NIL;
+    for (args, 1..) |list, position| {
+        if (isNil(list)) continue;
+        const last = position == args.len;
+        if (!last and !list.isCons()) return ev.typeMismatch(list, "LIST");
+        if (tail.isCons()) heap.setCdr(ev.heap, tail, list) else result = list;
+        if (last) break;
+        tail = list;
+        while (heap.cdr(tail).isCons()) tail = heap.cdr(tail);
+    }
+    return result;
+}
+
 fn lengthFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
@@ -1141,10 +1158,13 @@ fn gentempFn(p: *anyopaque, args: []const Value) Error!Value {
     if (args.len > 2) return Error.WrongArgCount;
 
     var prefix: []const u8 = "T";
+    var owned_prefix: ?[]u8 = null;
+    defer if (owned_prefix) |owned| ev.heap.allocator.free(owned);
     if (args.len >= 1) {
         const a = args[0];
         if (!heap.isString(a)) return ev.typeMismatch(a, "STRING");
-        prefix = try heap.stringUtf8Alloc(ev.heap.allocator, a);
+        owned_prefix = try heap.stringUtf8Alloc(ev.heap.allocator, a);
+        prefix = owned_prefix.?;
     }
     if (args.len == 2) {
         const designator = args[1];
@@ -1157,9 +1177,9 @@ fn gentempFn(p: *anyopaque, args: []const Value) Error!Value {
     else
         ev.interner.currentPackage();
 
-    var n: i64 = 1;
-    while (true) : (n += 1) {
-        const name = try std.fmt.allocPrint(ev.allocator, "{s}{d}", .{ prefix, n });
+    while (true) {
+        ev.gentemp_counter += 1;
+        const name = try std.fmt.allocPrint(ev.allocator, "{s}{d}", .{ prefix, ev.gentemp_counter });
         defer ev.allocator.free(name);
         if (pkg.findSymbol(name) == null) {
             return ev.interner.internIn(pkg, name);

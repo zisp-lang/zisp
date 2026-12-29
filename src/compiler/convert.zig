@@ -793,6 +793,7 @@ pub const Converter = struct {
                     return self.foldPrimitive(p.op, nodes);
                 }
             }
+            if (nodes.len == 1) if (cxrPath(head)) |path| return self.cxrChain(path, nodes[0]);
             if (head.equalsRaw(self.sym_list) and nodes.len > 0) return self.consChain(nodes, try self.node(.{ .constant = value.NIL }));
             if (head.equalsRaw(self.sym_list_star) and nodes.len > 1) return self.consChain(nodes[0 .. nodes.len - 1], nodes[nodes.len - 1]);
         }
@@ -807,6 +808,20 @@ pub const Converter = struct {
         }
         if (env_mod.Env.globalFunction(head) == null) try special_forms.noteInCompilationUnit(self.ev, .called, head);
         return self.node(.{ .call_global = .{ .sym = head, .args = nodes, .form = form } });
+    }
+
+    /// `(cadr x)` and the other compositions of `car` and `cdr` as the
+    /// chain of the two, applied from the last letter of `path` back.
+    fn cxrChain(self: *Converter, path: []const u8, arg: *Node) Error!*Node {
+        var chain = arg;
+        var i = path.len;
+        while (i > 0) {
+            i -= 1;
+            const operand = try self.arena.alloc(*Node, 1);
+            operand[0] = chain;
+            chain = try self.node(.{ .primitive = .{ .op = if (path[i] == 'A') .car else .cdr, .args = operand } });
+        }
+        return chain;
     }
 
     /// `(op a b c ...)` as `(op (op a b) c ...)`, which is the order the
@@ -843,6 +858,19 @@ pub const Converter = struct {
         else
             try self.listOf(&.{ try self.listOf(&.{ callee, mapped }), acc_binding });
         return self.listOf(&.{ try in.intern("LET"), bindings, loop });
+    }
+
+    /// The letters between C and R of a standard function from CAAR to
+    /// CDDDDR, or null for any other symbol.
+    fn cxrPath(head: Value) ?[]const u8 {
+        const sym = symbol_mod.symbol(head);
+        const home = sym.home orelse return null;
+        if (!std.mem.eql(u8, home.name, symbol_mod.CL_PACKAGE_NAME)) return null;
+        const name = sym.name;
+        if (name.len < 4 or name.len > 6 or name[0] != 'C' or name[name.len - 1] != 'R') return null;
+        const path = name[1 .. name.len - 1];
+        for (path) |letter| if (letter != 'A' and letter != 'D') return null;
+        return path;
     }
 
     fn listLength(list: Value) usize {

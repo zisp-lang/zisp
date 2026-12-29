@@ -512,6 +512,22 @@ test "gentemp skips names that are already interned" {
     try testing.expectEqualStrings("PFX2", symbol_mod.symbol(v).name);
 }
 
+test "gentemp counts on from the number its last call used" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+
+    _ = try fx.evalStr("(gentemp \"PFX\")");
+    const v = try fx.evalStr("(gentemp \"OTHER\")");
+    try testing.expectEqualStrings("OTHER2", symbol_mod.symbol(v).name);
+}
+
+test "symbol-name and string give a symbol's one name string" {
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+
+    try fx.expectT("(eq (symbol-name 'car) (string 'car))");
+}
+
 test "gentemp argument errors" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);

@@ -334,6 +334,11 @@
      (equal (let ((n 10)) (native-mapcar-value (lambda (x) (+ x n)) '(1 2))) '(11 12))
      (eq (handler-case (native-mapcar 5) (type-error () 'not-list)) 'not-list))
 
+;; compositions of car and cdr are chains of the two
+(native-corpus-define 'native-cxr '(lambda (x) (list (cadr x) (cddr x) (caddr x) (cdddr x) (caar x) (cadddr x))))
+(equal (native-cxr '((1) 2 3 4)) '(2 (3 4) 3 (4) 1 4))
+(eql (handler-case (native-cxr '(1 . 2)) (type-error (c) (type-error-datum c))) 2)
+
 ;; a form the backend does not handle keeps the function bytecode
 (not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (catch 'native-tag x))))
 (eql (native-corpus-bytecode 3) 3)

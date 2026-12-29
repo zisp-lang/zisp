@@ -544,6 +544,12 @@ pub const VM = struct {
         }
         if (!function.isFunction(callee)) return nativeFailed(context, ev.typeMismatch(callee, "FUNCTION"));
         ev.call_form = .{ .raw = 0 };
+        const f = function.asFunction(callee);
+        if (multiple == 0 and f.kind == .native) {
+            const primary_value = f.payload.native(@ptrCast(ev), args[0..count]) catch |failure|
+                return nativeFailed(context, ev.noteCallFailure(failure, callee, args[0..count], null));
+            return .{ .value = primary_value.raw, .status = native.Status.one };
+        }
         const result = ev.callFunction(callee, args[0..count]) catch |err| return nativeFailed(context, err);
         if (multiple != 0) return .{ .value = result.raw, .status = native.Status.multiple };
         return .{ .value = result.raw, .status = native.Status.one };

@@ -63,7 +63,7 @@ pub fn charsOf(v: Value) Error![]u32 {
 /// its name, and a character becomes a one-character string.
 fn designatorString(ev: *Evaluator, v: Value) Error!Value {
     if (heap.isString(v)) return v;
-    if (v.isSymbol()) return ev.heap.allocString(symbol_mod.symbol(v).name);
+    if (v.isSymbol()) return symbol_mod.nameString(ev.heap, v);
     if (v.tag() == .char) return ev.heap.allocStringFromChars(&.{v.toChar()});
     return Error.TypeError;
 }

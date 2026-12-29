@@ -135,6 +135,7 @@ pub const Evaluator = struct {
     // Set by `quit` / `exit`; the driver reads it to choose the process exit
     // code after the in-flight `Quit` unwinds the evaluator.
     quit_code: ?u8 = null,
+    gentemp_counter: u64 = 0,
     macro_expander: MacroExpander = defaultMacroExpander,
     // Expansion of each macro call form, keyed by the call's cons address.
     // Re-expanding on every evaluation makes a macro inside a loop cost a

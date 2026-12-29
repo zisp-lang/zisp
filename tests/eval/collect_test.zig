@@ -351,3 +351,18 @@ test "a collection that runs out of memory while marking leaves nothing marked f
     const expected = try fx.eval("*expected*");
     try testing.expectEqual(expected.toFixnum(), sum.toFixnum());
 }
+
+test "a symbol's name string is moved by a minor collection and kept by a major one" {
+    const fx = try Fixture.init(testing.allocator);
+    defer fx.deinit(testing.allocator);
+    fx.heap.objects.quarantine = true;
+    const sym = try fx.eval("(progn (symbol-name 'cached-name) 'cached-name)");
+    const first = symbol_mod.symbol(sym).name_string;
+
+    try collect.collectScoped(&fx.ev, .minor);
+    try collect.collectScoped(&fx.ev, .major);
+
+    const kept = symbol_mod.symbol(sym).name_string;
+    try testing.expect(!kept.equalsRaw(first));
+    try testing.expect((try fx.eval("(string= (symbol-name 'cached-name) \"CACHED-NAME\")")).equalsRaw(value.T));
+}

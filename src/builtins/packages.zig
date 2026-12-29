@@ -505,7 +505,7 @@ fn symbolNameFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
     if (!args[0].isSymbol()) return ev.typeMismatch(args[0], "SYMBOL");
-    return ev.heap.allocString(symbol_mod.symbol(args[0]).name);
+    return symbol_mod.nameString(ev.heap, args[0]);
 }
 
 fn makeSymbolFn(p: *anyopaque, args: []const Value) Error!Value {

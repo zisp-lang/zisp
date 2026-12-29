@@ -215,6 +215,13 @@ fn allFixnums(args: []const Value) bool {
     return true;
 }
 
+fn allIntegers(args: []const Value) bool {
+    for (args) |a| {
+        if (!bignum.isInteger(a)) return false;
+    }
+    return true;
+}
+
 // --- addition, subtraction, multiplication ---
 
 const BinaryOp = enum { add, sub, mul };
@@ -271,11 +278,24 @@ fn fold(ev: *Evaluator, op: BinaryOp, seed: i128, args: []const Value) Error!Val
         for (args) |a| acc = applyFix(op, acc, a.toFixnum()) orelse break :fixnums;
         return bignum.fromI128(ev.heap, acc);
     }
+    var held = ev.heap.protect();
+    defer held.close();
+    if (allIntegers(args)) {
+        var acc = try bignum.fromI128(ev.heap, seed);
+        try held.push(acc);
+        for (args) |a| {
+            acc = switch (op) {
+                .add => try bignum.add(ev.heap, acc, a),
+                .sub => try bignum.sub(ev.heap, acc, a),
+                .mul => try bignum.mul(ev.heap, acc, a),
+            };
+            held.setItem(0, acc);
+        }
+        return acc;
+    }
     // The accumulator is the one value the fold carries across the
     // allocations each step makes, so it is held where a collection can
     // see it and written back after each step.
-    var held = ev.heap.protect();
-    defer held.close();
     var acc = Rational{ .num = try bignum.fromI128(ev.heap, seed), .den = ONE };
     try held.push(acc.num);
     try held.push(acc.den);
@@ -341,9 +361,24 @@ fn subFn(p: *anyopaque, args: []const Value) Error!Value {
         for (args[1..]) |a| acc -= a.toFixnum();
         return bignum.fromI128(ev.heap, acc);
     }
+    var held = ev.heap.protect();
+    defer held.close();
+    if (allIntegers(args)) {
+        var acc = args[0];
+        try held.push(acc);
+        for (args[1..]) |a| {
+            acc = try bignum.sub(ev.heap, acc, a);
+            held.setItem(0, acc);
+        }
+        return acc;
+    }
     var acc = try Rational.of(args[0]);
+    try held.push(acc.num);
+    try held.push(acc.den);
     for (args[1..]) |a| {
         acc = try combine(ev, .sub, acc, try Rational.of(a));
+        held.setItem(0, acc.num);
+        held.setItem(1, acc.den);
     }
     return bignum.makeRatio(ev.heap, acc.num, acc.den);
 }

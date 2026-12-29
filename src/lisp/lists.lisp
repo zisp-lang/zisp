@@ -98,16 +98,6 @@
     (dotimes (index size result)
       (setq result (cons initial-element result)))))
 
-(defun nconc (&rest lists)
-  (let ((result nil)
-        (tail nil))
-    (dolist (list lists result)
-      (unless (null list)
-        (if (null result)
-            (setq result list)
-            (rplacd (last tail) list))
-        (setq tail list)))))
-
 (defun revappend (list tail)
   (dolist (element list tail)
     (setq tail (cons element tail))))

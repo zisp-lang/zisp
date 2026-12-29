@@ -459,6 +459,9 @@ pub const Heap = struct {
     /// large arrays and drops them never makes a collection due.
     storage_after_collection: usize = 0,
     storage_trigger: usize = STORAGE_TRIGGER,
+    /// Walks of the heap begun so far, which numbers each for the symbols
+    /// it descends into.
+    walks_started: u64 = 0,
     /// The most bytes objects and their storage may hold, or null for no
     /// limit.
     limit: ?usize = null,
@@ -494,6 +497,12 @@ pub const Heap = struct {
     ///     var held = heap.protect();
     ///     defer held.close();
     ///     try held.push(v);
+    /// A number no earlier walk of this heap was given.
+    pub fn nextWalk(self: *Heap) u64 {
+        self.walks_started += 1;
+        return self.walks_started;
+    }
+
     pub fn protect(self: *Heap) stack_mod.Region {
         return self.stack.open();
     }

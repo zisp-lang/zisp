@@ -45,7 +45,7 @@ pub const Marker = struct {
     /// so a closure that captured one keeps it alive through here.
     frames: std.ArrayListUnmanaged(*env_mod.Frame) = .empty,
     visited_frames: std.AutoHashMapUnmanaged(usize, void) = .empty,
-    visited_symbols: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    walk: u64,
     /// Objects outside the collected heap that have been descended
     /// into. Anything inside it records that in its mark bit instead.
     visited: std.AutoHashMapUnmanaged(usize, void) = .empty,
@@ -69,14 +69,13 @@ pub const Marker = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator, h: *Heap) Marker {
-        return .{ .allocator = allocator, .heap = h };
+        return .{ .allocator = allocator, .heap = h, .walk = h.nextWalk() };
     }
 
     pub fn deinit(self: *Marker) void {
         self.worklist.deinit(self.allocator);
         self.frames.deinit(self.allocator);
         self.visited_frames.deinit(self.allocator);
-        self.visited_symbols.deinit(self.allocator);
         self.visited.deinit(self.allocator);
         self.weak.deinit(self.allocator);
     }
@@ -194,16 +193,16 @@ pub const Marker = struct {
     }
 
     fn visitSymbol(self: *Marker, v: Value) !void {
-        const slot = try self.visited_symbols.getOrPut(self.allocator, v.raw);
-        if (slot.found_existing) return;
+        const sym = symbol_mod.symbol(v);
+        if (!symbol_mod.visitOnce(sym, self.walk)) return;
         if (self.visitor) |visitor| {
             try visitor.object(visitor.context, v);
             if (!visitor.descend_symbols) return;
         }
-        const sym = symbol_mod.symbol(v);
         try self.push(sym.value_cell);
         try self.push(sym.function_cell);
         try self.push(sym.plist);
+        try self.push(sym.name_string);
     }
 
     fn visitHeapObject(self: *Marker, v: Value) !void {
