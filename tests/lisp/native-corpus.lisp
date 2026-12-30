@@ -201,6 +201,37 @@
        cleaned))
 (eql (native-tak 18 12 6) 7)
 
+;; catch and throw in native code
+(native-corpus-define 'native-ctak
+                      '(lambda (x y z)
+                        (if (not (< y x))
+                            (throw 'native-ctak z)
+                            (native-ctak (catch 'native-ctak (native-ctak (1- x) y z))
+                                         (catch 'native-ctak (native-ctak (1- y) z x))
+                                         (catch 'native-ctak (native-ctak (1- z) x y))))))
+(eql (catch 'native-ctak (native-ctak 18 12 6)) 7)
+(native-corpus-define 'native-catch-other '(lambda (x) (list (catch 'native-other (native-corpus-throw x)))))
+(and (eql (catch 'native-tag (native-catch-other 3)) 3)
+     (eq (handler-case (throw 'native-other 1) (control-error () :no-catch)) :no-catch))
+(native-corpus-define 'native-catch-car '(lambda (x) (list (catch 'native-tag (car x)))))
+(and (equal (native-catch-car '(1)) '(1))
+     (eq (handler-case (native-catch-car 5) (type-error () :type-error)) :type-error)
+     (equal (handler-bind ((type-error (lambda (c) (declare (ignore c)) (throw 'native-tag :landed))))
+              (native-catch-car 5))
+            '(:landed)))
+(native-corpus-define 'native-throw-missing '(lambda (x) (throw 'native-missing x)))
+(eq (handler-case (native-throw-missing 1) (control-error () :no-catch)) :no-catch)
+(native-corpus-define 'native-catch-effect '(lambda (x) (catch 'native-tag (native-corpus-throw (1+ x))) x))
+(eql (native-catch-effect 4) 4)
+(native-corpus-define 'native-catch-nested
+                      '(lambda (x) (list (catch 'native-outer (list (catch 'native-inner (throw 'native-outer x)))))))
+(equal (native-catch-nested 2) '(2))
+(native-corpus-define 'native-catch-loop
+                      '(lambda (n) (let ((sum 0))
+                                     (dotimes (i n sum)
+                                       (setq sum (+ sum (catch 'native-tag (if (evenp i) (throw 'native-tag i) 0))))))))
+(eql (native-catch-loop 10) 20)
+
 ;; a tail call to native code replaces the caller's frame
 (native-corpus-define 'native-tail-b '(lambda (x) (native-corpus-pair (native-corpus-names) x)))
 (native-corpus-define 'native-tail-a '(lambda (x) (native-tail-b x)))
@@ -342,3 +373,5 @@
 ;; a form the backend does not handle keeps the function bytecode
 (not (native-corpus-define 'native-corpus-bytecode '(lambda (x) (catch 'native-tag x))))
 (eql (native-corpus-bytecode 3) 3)
+(not (native-corpus-define 'native-corpus-bytecode-landing '(lambda (x) (catch 'native-tag (throw 'native-tag x)))))
+(eql (native-corpus-bytecode-landing 3) 3)

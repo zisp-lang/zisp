@@ -615,14 +615,20 @@ const Builder = struct {
                 const join = try self.newBlock();
                 _ = try self.add(.{ .op = .enter_catch, .operands = try self.operands(&.{tag}), .targets = .{ land, NONE }, .b = self.level });
                 try self.raiseEdge(land);
-                const body = self.operand(try self.withHandler(c.body, .multiple));
+                const body = try self.withHandler(c.body, inner);
                 _ = try self.add(.{ .op = .leave });
-                try self.jumpTo(join, body, false);
+                const carries = inner == .single or inner == .multiple;
+                try self.jumpTo(join, if (carries) self.operand(body) else null, false);
                 _ = try self.startBlock(land, .none, false);
-                const landed = self.operand(try self.addValue(.{ .op = .landing }, .mv, .unknown));
-                try self.jumpTo(join, landed, false);
-                const values = try self.startBlock(join, .mv, false);
-                return self.leaveInside(try self.finishMultiple(values, inner, start), ctx, start);
+                const landed = try self.addValue(.{ .op = .landing }, .mv, .unknown);
+                const from_landing: ValueId = switch (inner) {
+                    .single => try self.unary(.mv_primary, self.operand(landed), .val, .unknown),
+                    .multiple => landed,
+                    else => NONE,
+                };
+                try self.jumpTo(join, if (carries) self.operand(from_landing) else null, false);
+                const result = try self.startBlock(join, joinFor(inner), false);
+                return self.leaveInside(result, ctx, start);
             },
             .throw => |t| {
                 const tag = self.operand(try self.compile(t.tag, .single));

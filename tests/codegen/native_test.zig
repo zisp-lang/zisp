@@ -67,11 +67,11 @@ fn expectMachineCodeFor(arch: std.Target.Cpu.Arch) !void {
     var made: std.StringHashMapUnmanaged(usize) = .empty;
     defer made.deinit(testing.allocator);
     try corpusMachineCode(fx, arch, &made);
-    try testing.expectEqual(@as(u32, 85), made.count());
+    try testing.expectEqual(@as(u32, 93), made.count());
     try testing.expect(made.get("NATIVE-BOUNDED-ARITHMETIC").? < made.get("NATIVE-FIXNUM-ARITHMETIC").?);
     var it = made.iterator();
     while (it.next()) |entry| {
-        const expected = !std.mem.eql(u8, entry.key_ptr.*, "NATIVE-CORPUS-BYTECODE");
+        const expected = !std.mem.startsWith(u8, entry.key_ptr.*, "NATIVE-CORPUS-BYTECODE");
         testing.expectEqual(expected, entry.value_ptr.* > 0) catch |err| {
             std.debug.print("{s}\n", .{entry.key_ptr.*});
             return err;
@@ -79,11 +79,11 @@ fn expectMachineCodeFor(arch: std.Target.Cpu.Arch) !void {
     }
 }
 
-test "the native backend makes aarch64 code for each function the native corpus defines but the one it leaves as bytecode" {
+test "the native backend makes aarch64 code for each function the native corpus defines but the ones it leaves as bytecode" {
     try expectMachineCodeFor(.aarch64);
 }
 
-test "the native backend makes x86_64 code for each function the native corpus defines but the one it leaves as bytecode" {
+test "the native backend makes x86_64 code for each function the native corpus defines but the ones it leaves as bytecode" {
     try expectMachineCodeFor(.x86_64);
 }
 

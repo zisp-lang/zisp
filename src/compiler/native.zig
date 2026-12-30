@@ -84,7 +84,7 @@ pub const RetargetFn = *const fn (*Context, u64, u64) callconv(.c) Result;
 
 /// The standard functions a primitive's slow path calls, numbered as the
 /// VM numbers them.
-pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul, cons, check_type, symbol_value, symbol_function, interrupt };
+pub const Fallback = enum(u8) { add, sub, less, greater, less_equal, greater_equal, num_equal, inc, dec, car, cdr, mul, cons, check_type, symbol_value, symbol_function, interrupt, catch_enter, catch_leave, catch_land, throw };
 
 pub const stack_exhausted: u64 = @intFromError(error.StackExhausted);
 
@@ -274,6 +274,14 @@ const Plan = struct {
     /// interrupt, or NONE.
     check_at: []u32,
     calls: std.ArrayListUnmanaged(u32) = .empty,
+    /// The `enter_catch` whose catch each instruction's failures go to,
+    /// or NONE, and the one in force where each block starts.
+    handler: []u32,
+    block_handler: []u32,
+    /// The frame slot each `enter_catch` keeps its catch's id in.
+    catch_slot: []u32,
+    /// The `mv_primary`s that read the values a catch landed with.
+    landed: []bool,
     positional: u32,
     frame_slots: u32 = 0,
     out_slots: u32 = 2,
@@ -307,15 +315,21 @@ const Plan = struct {
             .setup_at = try arena.alloc(bool, f.blocks.items.len),
             .check_at = try filled(arena, f.blocks.items.len, NONE),
             .before_setup = try arena.alloc(bool, f.blocks.items.len),
+            .handler = try filled(arena, f.insts.items.len, NONE),
+            .block_handler = try filled(arena, f.blocks.items.len, NONE),
+            .catch_slot = try filled(arena, f.insts.items.len, NONE),
+            .landed = try arena.alloc(bool, f.insts.items.len),
             .positional = code.positional(),
             .pool_size = pool_size,
         };
         @memset(plan.loc, .none);
         @memset(plan.fused, false);
+        @memset(plan.landed, false);
         @memset(plan.branch, .{});
         @memset(plan.setup_at, false);
         @memset(plan.before_setup, false);
-        if (!plan.handled()) return null;
+        if (!try plan.handled()) return null;
+        try plan.placeHandlers();
         try plan.fuseBranches();
         try plan.number();
         try plan.computeIntervals();
@@ -336,15 +350,33 @@ const Plan = struct {
     }
 
     /// Whether the backend handles every instruction that can run.
-    fn handled(self: *Plan) bool {
+    fn handled(self: *Plan) !bool {
         const f = self.f;
+        const uses = try ir.countUses(f, self.arena);
         for (self.order) |b| {
             for (f.blocks.items[b].phis.items) |phi| {
                 if (!wordRepr(f.values.items[phi.result].repr)) return false;
             }
             for (f.blocks.items[b].insts.items) |id| {
                 const inst = &f.insts.items[id];
-                if (inst.erased) continue;
+                if (inst.erased or self.landed[id]) continue;
+                switch (inst.op) {
+                    .landing => {
+                        self.fused[id] = true;
+                        if (uses[inst.result] == 0) continue;
+                        const next = self.following(b, id);
+                        if (next.op != .mv_primary or self.resolved(next.operands[0]) != inst.result or uses[inst.result] != 1) return false;
+                        self.landed[f.values.items[next.result].inst] = true;
+                        continue;
+                    },
+                    .to_mv => {
+                        const next = self.following(b, id);
+                        if (next.op != .throw or self.resolved(next.operands[1]) != inst.result or uses[inst.result] != 1) return false;
+                        self.fused[id] = true;
+                        continue;
+                    },
+                    else => {},
+                }
                 if (inst.result != NONE and !wordRepr(f.values.items[inst.result].repr)) return false;
                 switch (inst.op) {
                     .param => if (inst.a >= self.positional) return false,
@@ -357,6 +389,7 @@ const Plan = struct {
                     .check_type => if (constantIndex(self.code, inst.k) == null and !immediate(inst.k)) return false,
                     .fix_add, .fix_sub, .fix_mul, .fix_inc, .fix_dec => {},
                     .fix_less, .fix_greater, .fix_less_equal, .fix_greater_equal, .fix_num_equal => {},
+                    .enter_catch, .leave, .throw => {},
                     .call_global => switch (inst.mode) {
                         .single, .tail => self.out_slots = @max(self.out_slots, @as(u32, @intCast(inst.operands.len)) + 1),
                         .multiple => return false,
@@ -370,6 +403,60 @@ const Plan = struct {
             }
         }
         return true;
+    }
+
+    /// The instruction after `id` in its block that is not erased.
+    fn following(self: *const Plan, b: BlockId, id: ir.InstId) *ir.Inst {
+        const insts = self.f.blocks.items[b].insts.items;
+        var i = std.mem.indexOfScalar(ir.InstId, insts, id).? + 1;
+        while (self.f.insts.items[insts[i]].erased) i += 1;
+        return &self.f.insts.items[insts[i]];
+    }
+
+    /// Note which catch each instruction's failures go to. Every path
+    /// reaches a block inside the same catches.
+    fn placeHandlers(self: *Plan) !void {
+        const f = self.f;
+        const seen = try self.arena.alloc(bool, f.blocks.items.len);
+        @memset(seen, false);
+        var work: std.ArrayListUnmanaged(BlockId) = .empty;
+        seen[self.order[0]] = true;
+        try work.append(self.arena, self.order[0]);
+        while (work.pop()) |b| {
+            var current = self.block_handler[b];
+            for (f.blocks.items[b].insts.items) |id| {
+                const inst = &f.insts.items[id];
+                if (inst.erased) continue;
+                self.handler[id] = current;
+                var to: [2]BlockId = .{ NONE, NONE };
+                var state = current;
+                switch (inst.op) {
+                    .enter_catch => {
+                        to[0] = inst.targets[0];
+                        current = id;
+                    },
+                    .leave => {
+                        current = self.handler[current];
+                        self.handler[id] = current;
+                    },
+                    .jump, .branch => {
+                        to = inst.targets;
+                        state = current;
+                    },
+                    else => {},
+                }
+                for (to) |s| {
+                    if (s == NONE) continue;
+                    if (seen[s]) {
+                        std.debug.assert(self.block_handler[s] == state);
+                        continue;
+                    }
+                    seen[s] = true;
+                    self.block_handler[s] = state;
+                    try work.append(self.arena, s);
+                }
+            }
+        }
     }
 
     fn wordRepr(repr: ir.Repr) bool {
@@ -524,7 +611,7 @@ const Plan = struct {
             while (out.next()) |v| self.end[v] = @max(self.end[v], self.block_end[b]);
         }
         for (f.insts.items, 0..) |*inst, id| {
-            if (self.pos[id] != NONE and (inst.op == .call_global or inst.op == .call) and !inst.erased) try self.calls.append(self.arena, self.pos[id]);
+            if (self.pos[id] != NONE and callsRuntime(inst.op) and !inst.erased) try self.calls.append(self.arena, self.pos[id]);
         }
     }
 
@@ -615,6 +702,9 @@ const Plan = struct {
         for (self.order) |b| {
             if (self.check_at[b] != NONE) self.giveHomes(self.check_at[b]);
         }
+        for (f.insts.items, 0..) |*inst, id| {
+            if (self.pos[id] != NONE and !inst.erased and inst.op == .enter_catch) self.catch_slot[id] = self.newHome();
+        }
     }
 
     /// A frame slot for each register value live across a slow path at
@@ -642,7 +732,7 @@ const Plan = struct {
         for (self.f.blocks.items[b].insts.items) |id| {
             const inst = &self.f.insts.items[id];
             if (inst.erased or self.fused[id]) continue;
-            if (inst.op == .call_global or inst.op == .call) return true;
+            if (callsRuntime(inst.op)) return true;
             if (inst.result != NONE and inst.op != .param and self.loc[inst.result] == .slot) return true;
         }
         return false;
@@ -739,6 +829,15 @@ const Plan = struct {
         return out.items;
     }
 };
+
+/// Whether an op calls a function or the runtime, which leaves no
+/// register value as it was.
+fn callsRuntime(op: ir.Op) bool {
+    return switch (op) {
+        .call, .call_global, .enter_catch, .leave, .throw => true,
+        else => false,
+    };
+}
 
 /// Whether `v` is a word that can be put in the code as it is: one the
 /// collector never moves.
@@ -886,13 +985,19 @@ const Stub = union(enum) {
         if_true: u32 = NONE,
         if_false: u32 = NONE,
         setup: bool = false,
+        /// Where it goes when the standard function fails.
+        fail: u32,
     },
     /// A call through the runtime, of the function in `symbol`'s cell
     /// or, with no symbol, of the function in the slot before the
     /// arguments.
     call_slow: struct { label: u32, symbol: ?Value, argc: u32, multiple: bool, done: u32 },
     retarget: struct { labels: Retarget, argc: u32, slot: u32 },
-    primary: struct { label: u32, resume_at: u32 },
+    primary: struct { label: u32, resume_at: u32, fail: u32 },
+    /// What a failure inside the catch `enter_catch` made goes to: the
+    /// catch's landing for a throw to it, and otherwise the next catch
+    /// out or the caller.
+    land: struct { label: u32, enter: ir.InstId },
     edge: struct { label: u32, from: BlockId, to: BlockId },
 };
 
@@ -909,6 +1014,10 @@ fn Lowering(comptime A: type) type {
         exhausted: u32,
         stubs: std.ArrayListUnmanaged(Stub) = .empty,
         sites: std.ArrayListUnmanaged(Site) = .empty,
+        /// Where a failure of the instruction being lowered goes, and
+        /// the stub each `enter_catch` has its failures go to.
+        fail: u32 = 0,
+        land_labels: []u32,
 
         fn run(plan: *Plan) !MachineCode {
             var self: Self = .{
@@ -917,9 +1026,15 @@ fn Lowering(comptime A: type) type {
                 .labels = try plan.arena.alloc(u32, plan.f.blocks.items.len),
                 .epilogue = 0,
                 .exhausted = 0,
+                .land_labels = try Plan.filled(plan.arena, plan.f.insts.items.len, NONE),
             };
             for (plan.order) |b| self.labels[b] = try self.asm_.newLabel();
             self.epilogue = try self.asm_.newLabel();
+            for (plan.catch_slot, 0..) |slot, id| {
+                if (slot == NONE) continue;
+                self.land_labels[id] = try self.asm_.newLabel();
+                try self.stubs.append(plan.arena, .{ .land = .{ .label = self.land_labels[id], .enter = @intCast(id) } });
+            }
             self.exhausted = try self.asm_.newLabel();
             if (!plan.frameless) try self.asm_.prologue();
             if (!plan.setup_deferred) try self.setup();
@@ -929,7 +1044,10 @@ fn Lowering(comptime A: type) type {
                     if (plan.frameless) try self.asm_.prologue();
                     try self.setup();
                 }
-                if (plan.check_at[b] != NONE) try self.interruptCheck(plan.check_at[b]);
+                if (plan.check_at[b] != NONE) {
+                    self.fail = self.failLabel(plan.block_handler[b]);
+                    try self.interruptCheck(plan.check_at[b]);
+                }
                 const next: BlockId = if (i + 1 < plan.order.len) plan.order[i + 1] else NONE;
                 try self.block(b, next);
             }
@@ -956,7 +1074,14 @@ fn Lowering(comptime A: type) type {
                 .count = 0,
                 .saves = try self.plan.liveAcross(p),
                 .resume_at = resume_at,
+                .fail = self.fail,
             } });
+        }
+
+        /// Where a failure inside the catch `catch_inst` made goes, or with no
+        /// catch, the caller.
+        fn failLabel(self: *const Self, catch_inst: u32) u32 {
+            return if (catch_inst == NONE) self.epilogue else self.land_labels[catch_inst];
         }
 
         fn setup(self: *Self) !void {
@@ -1065,6 +1190,7 @@ fn Lowering(comptime A: type) type {
             for (f.blocks.items[b].insts.items) |id| {
                 const inst = &f.insts.items[id];
                 if (inst.erased or self.plan.fused[id]) continue;
+                self.fail = self.failLabel(self.plan.handler[id]);
                 try self.instruction(b, next, id, inst);
             }
         }
@@ -1189,6 +1315,7 @@ fn Lowering(comptime A: type) type {
                             .dst = inst.result,
                             .resume_at = resume_at,
                             .setup = self.plan.stubSetsUp(inst.block),
+                            .fail = self.fail,
                         } });
                     } else {
                         try self.asm_.setCmp(r, compareCond(inst.op).?, a, c);
@@ -1209,6 +1336,23 @@ fn Lowering(comptime A: type) type {
                     if (to != next) try self.asm_.jump(self.labels[to]);
                 },
                 .branch => try self.branch(b, next, inst),
+                .enter_catch => {
+                    const slot = self.argSlot();
+                    try self.asm_.storeSlot(try self.use(self.operand(inst, 0), t0), slot);
+                    try self.asm_.callFallback(@backingInt(Fallback.catch_enter), 1, slot);
+                    try self.asm_.branchStatus(self.fail);
+                    try self.asm_.storeSlot(result_reg, self.plan.catch_slot[id]);
+                },
+                .leave => try self.asm_.callFallback(@backingInt(Fallback.catch_leave), 0, self.argSlot()),
+                .mv_primary => try self.keep(inst.result, result_reg),
+                .throw => {
+                    const slot = self.argSlot();
+                    const thrown = self.plan.f.defining(self.operand(inst, 1)).?;
+                    try self.asm_.storeSlot(try self.use(self.operand(inst, 0), t0), slot);
+                    try self.asm_.storeSlot(try self.use(self.plan.resolved(thrown.operands[0]), t0), slot + 1);
+                    try self.asm_.callFallback(@backingInt(Fallback.throw), 2, slot);
+                    try self.asm_.jump(self.fail);
+                },
                 .@"return" => {
                     const r = try self.use(self.operand(inst, 0), result_reg);
                     try self.asm_.setReturn(r);
@@ -1278,6 +1422,7 @@ fn Lowering(comptime A: type) type {
                 .dst = inst.result,
                 .resume_at = resume_at,
                 .setup = self.plan.stubSetsUp(inst.block),
+                .fail = self.fail,
             } });
         }
 
@@ -1343,7 +1488,7 @@ fn Lowering(comptime A: type) type {
             try self.asm_.branchStatus(status);
             try self.asm_.bind(resume_at);
             try self.keep(inst.result, result_reg);
-            try self.stubs.append(self.plan.arena, .{ .primary = .{ .label = status, .resume_at = resume_at } });
+            try self.stubs.append(self.plan.arena, .{ .primary = .{ .label = status, .resume_at = resume_at, .fail = self.fail } });
         }
 
         fn branch(self: *Self, b: BlockId, next: BlockId, inst: *const ir.Inst) !void {
@@ -1375,6 +1520,7 @@ fn Lowering(comptime A: type) type {
                         .if_true = if (invert) if_false else if_true,
                         .if_false = if (invert) if_true else if_false,
                         .setup = self.plan.stubSetsUp(b),
+                        .fail = self.fail,
                     } });
                 }
                 try self.asm_.branchCmp(cond, a, c, if_true);
@@ -1400,7 +1546,7 @@ fn Lowering(comptime A: type) type {
                     if (fb.setup) try self.setup();
                     for (fb.saves) |v| try self.asm_.storeSlot(self.plan.loc[v].reg, self.plan.home[v]);
                     try self.asm_.callFallback(@backingInt(fb.which), fb.count, slot);
-                    try self.asm_.branchStatus(self.epilogue);
+                    try self.asm_.branchStatus(fb.fail);
                     if (fb.dst != NONE) try self.keep(fb.dst, result_reg);
                     for (fb.saves) |v| try self.asm_.loadSlot(self.plan.loc[v].reg, self.plan.home[v]);
                     if (framed) try self.asm_.leave();
@@ -1424,9 +1570,18 @@ fn Lowering(comptime A: type) type {
                 },
                 .primary => |pr| {
                     try self.asm_.bind(pr.label);
-                    try self.asm_.branchStatusNotMultiple(self.epilogue);
+                    try self.asm_.branchStatusNotMultiple(pr.fail);
                     try self.asm_.callPrimary();
                     try self.asm_.jump(pr.resume_at);
+                },
+                .land => |l| {
+                    try self.asm_.bind(l.label);
+                    const slot = self.argSlot();
+                    try self.asm_.loadSlot(t0, self.plan.catch_slot[l.enter]);
+                    try self.asm_.storeSlot(t0, slot);
+                    try self.asm_.callFallback(@backingInt(Fallback.catch_land), 1, slot);
+                    try self.asm_.branchStatus(self.failLabel(self.plan.handler[l.enter]));
+                    try self.asm_.jump(self.labels[self.plan.f.insts.items[l.enter].targets[0]]);
                 },
                 .edge => |e| {
                     try self.asm_.bind(e.label);

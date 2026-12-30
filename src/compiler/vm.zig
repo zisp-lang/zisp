@@ -258,17 +258,7 @@ pub const VM = struct {
     fn recover(self: *VM, ev: *Evaluator, first: Error, entry: usize) ?Error {
         var err = ev.limitFailure(first);
         outer: while (true) {
-            if (err == Error.StackExhausted) {
-                // Running out again inside a handler for running out is
-                // not offered to the handlers a second time.
-                if (!self.in_reserve) {
-                    self.in_reserve = true;
-                    defer self.in_reserve = false;
-                    err = ev.signalFailure(err);
-                }
-            } else if (!isTransfer(err)) {
-                err = ev.signalFailure(err);
-            }
+            err = self.offer(ev, err);
             if (self.frames.items.len <= entry) return err;
             const floor = self.frames.items[entry].handler_base;
             while (self.handlers.items.len > floor) {
@@ -286,6 +276,20 @@ pub const VM = struct {
             while (self.frames.items.len > entry) _ = self.popFrame(ev);
             return err;
         }
+    }
+
+    /// `err`, once a failure has been offered to the handlers.
+    fn offer(self: *VM, ev: *Evaluator, err: Error) Error {
+        if (err == Error.StackExhausted) {
+            // Running out again inside a handler for running out is not
+            // offered to the handlers a second time.
+            if (self.in_reserve) return err;
+            self.in_reserve = true;
+            defer self.in_reserve = false;
+            return ev.signalFailure(err);
+        }
+        if (isTransfer(err)) return err;
+        return ev.signalFailure(err);
     }
 
     fn land(self: *VM, ev: *Evaluator, h: Handler, err: Error) Error!void {
@@ -497,6 +501,7 @@ pub const VM = struct {
         const vm, const ev = nativeMachine(context, args + count);
         const mark = beginNativeCall(context, vm, ev);
         defer endNativeCall(ev, mark);
+        if (which == @backingInt(Fallback.catch_land)) return vm.nativeLand(ev, context, @intCast(args[0].toFixnum()));
         const result = vm.nativeSlowPath(ev, @fromBackingInt(@intCast(which)), args[0..count]) catch |err| return nativeFailed(context, err);
         return .{ .value = result.raw, .status = native.Status.one };
     }
@@ -520,6 +525,17 @@ pub const VM = struct {
                 try ev.takeInterrupt();
                 return value.NIL;
             },
+            .catch_enter => Value.fromFixnum(@intCast(try ev.pushCatch(args[0]))),
+            .catch_leave => {
+                ev.popCatch();
+                return value.NIL;
+            },
+            .throw => {
+                ev.throw_id = ev.findCatch(args[0]) orelse return Error.ControlError;
+                ev.transfer_values.clearRetainingCapacity();
+                try ev.transfer_values.append(ev.allocator, args[1]);
+                return Error.Throw;
+            },
             .symbol_function => {
                 const f = symbol_mod.symbol(args[0]).function_cell;
                 if (f.equalsRaw(value.SPECIAL_UNBOUND)) return ev.unbound(args[0], Error.UnboundFunction);
@@ -527,6 +543,18 @@ pub const VM = struct {
             },
             else => vm.fallback(ev, which, args),
         };
+    }
+
+    /// Give up the catch `id` native code established, for the failure in
+    /// flight, offered to the handlers first while the catch is still in
+    /// force. A throw to it becomes the value it lands with.
+    fn nativeLand(vm: *VM, ev: *Evaluator, context: *native.Context, id: u64) native.Result {
+        const err = vm.offer(ev, ev.limitFailure(@errorCast(@errorFromInt(@as(@Int(.unsigned, @bitSizeOf(anyerror)), @intCast(context.err))))));
+        std.debug.assert(ev.catch_stack.items[ev.catch_stack.items.len - 1].id == id);
+        ev.popCatch();
+        if (err != Error.Throw or ev.throw_id != id) return nativeFailed(context, err);
+        const landed = ev.unstashTransferValues() catch |e| return nativeFailed(context, e);
+        return .{ .value = landed.raw, .status = native.Status.one };
     }
 
     /// Call, from native code, the global function a symbol names, or a

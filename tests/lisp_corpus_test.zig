@@ -102,7 +102,7 @@ test "compile corpus" {
 
 test "native code corpus" {
     const checked = try runCorpus("native", @embedFile("lisp/native-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 212), checked);
+    try testing.expectEqual(@as(u32, 228), checked);
 }
 
 test "eval and compile corpus" {
