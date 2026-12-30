@@ -40,10 +40,21 @@ const BlockHeader = extern struct {
     }
 
     fn payload(self: *BlockHeader) [*]align(ALIGNMENT) u8 {
-        const base: [*]u8 = @ptrCast(self);
-        return @alignCast(base + BLOCK_HEADER_BYTES);
+        const base: [*]align(ALIGNMENT) u8 = std.mem.asBytes(self);
+        return base + BLOCK_HEADER_BYTES;
     }
 };
+
+/// The `T` that starts `offset` bytes into `memory`.
+fn valueAt(comptime T: type, memory: []align(ALIGNMENT) u8, offset: usize) *T {
+    const bytes: *align(ALIGNMENT) [@sizeOf(T)]u8 = @alignCast(memory[offset..][0..@sizeOf(T)]);
+    return std.mem.bytesAsValue(T, bytes);
+}
+
+/// The `T` that starts at `bytes`.
+fn valueIn(comptime T: type, bytes: [*]align(ALIGNMENT) u8) *T {
+    return std.mem.bytesAsValue(T, bytes[0..@sizeOf(T)]);
+}
 
 pub const BLOCK_HEADER_BYTES: usize = @sizeOf(BlockHeader);
 
@@ -135,13 +146,13 @@ fn isReclaimedCons(address: usize) bool {
 /// word, and so does one a checked build is holding back rather than
 /// handing out again.
 fn markReclaimedCons(cell: [*]align(ALIGNMENT) u8) void {
-    const words: [*]u64 = @ptrCast(cell);
+    const words = std.mem.bytesAsSlice(u64, cell[0..CONS_BYTES]);
     words[0] = POISON;
 }
 
 fn poison(payload: [*]align(ALIGNMENT) u8, size: usize) void {
     if (!checked or size < 16) return;
-    const words: [*]u64 = @ptrCast(payload);
+    const words = std.mem.bytesAsSlice(u64, payload[0..16]);
     words[1] = POISON;
 }
 
@@ -420,7 +431,7 @@ pub const Allocator = struct {
         }
         if (try self.bumpNursery(&self.nursery_objects, .objects, BLOCK_HEADER_BYTES + want)) |bytes| {
             self.stats.bytes_since_collection += want;
-            const header: *BlockHeader = @ptrCast(@alignCast(bytes.ptr));
+            const header = valueAt(BlockHeader, bytes, 0);
             header.set(want, false);
             return header.payload()[0..want];
         }
@@ -573,8 +584,7 @@ pub const Allocator = struct {
         // Every word reads as poison, so a reference that was missed is
         // caught the same way a swept object's is.
         if (checked) {
-            const words: [*]u64 = @ptrCast(region.memory.ptr);
-            for (0..region.used / 8) |i| words[i] = POISON;
+            for (std.mem.bytesAsSlice(u64, region.memory[0..region.used])) |*word| word.* = POISON;
         }
         region.used = 0;
         @memset(region.marks, 0);
@@ -586,7 +596,7 @@ pub const Allocator = struct {
         const region = self.nursery_objects orelse return;
         var offset: usize = 0;
         while (offset < region.used) {
-            const header: *BlockHeader = @ptrCast(@alignCast(region.memory.ptr + offset));
+            const header = valueAt(BlockHeader, region.memory, offset);
             if (!header.isFree()) finalizer.run(finalizer.context, header.payload());
             offset += BLOCK_HEADER_BYTES + header.size();
         }
@@ -664,13 +674,13 @@ pub const Allocator = struct {
     }
 
     fn headerOf(payload: [*]align(ALIGNMENT) u8) *BlockHeader {
-        return @ptrCast(@alignCast(payload - BLOCK_HEADER_BYTES));
+        return valueIn(BlockHeader, payload - BLOCK_HEADER_BYTES);
     }
 
     fn pushFree(lists: *FreeLists, header: *BlockHeader) void {
         header.set(header.size(), true);
         poison(header.payload(), header.size());
-        const block: *FreeBlock = @ptrCast(@alignCast(header.payload()));
+        const block = valueIn(FreeBlock, header.payload());
         const class = classOf(header.size());
         block.* = .{ .next = lists.objects[class] };
         lists.objects[class] = block;
@@ -683,12 +693,11 @@ pub const Allocator = struct {
         const block = lists.conses orelse return null;
         lists.conses = block.next;
         lists.cells -= 1;
-        const bytes: [*]align(ALIGNMENT) u8 = @ptrCast(block);
-        return bytes[0..CONS_BYTES];
+        return std.mem.asBytes(block);
     }
 
     fn pushCons(lists: *FreeLists, cell: [*]align(ALIGNMENT) u8) void {
-        const block: *FreeCons = @ptrCast(@alignCast(cell));
+        const block = valueIn(FreeCons, cell);
         block.* = .{ .marker = POISON, .next = lists.conses };
         lists.conses = block;
         lists.cells += 1;
@@ -704,7 +713,7 @@ pub const Allocator = struct {
             var previous: ?*FreeBlock = null;
             var current = lists.objects[index];
             while (current) |block| {
-                const header = headerOf(@ptrCast(block));
+                const header = headerOf(std.mem.asBytes(block));
                 if (header.size() >= size) {
                     if (previous) |p| p.next = block.next else lists.objects[index] = block.next;
                     lists.blocks -= 1;
@@ -726,14 +735,14 @@ pub const Allocator = struct {
         const spare = header.size() - size;
         if (spare < BLOCK_HEADER_BYTES + MIN_PAYLOAD) return;
         header.set(size, header.isFree());
-        const rest: *BlockHeader = @ptrCast(@alignCast(header.payload() + size));
+        const rest = valueIn(BlockHeader, @alignCast(header.payload() + size));
         rest.set(spare - BLOCK_HEADER_BYTES, true);
         pushFree(lists, rest);
     }
 
     fn bumpObject(self: *Allocator, want: usize) ![]align(ALIGNMENT) u8 {
         const bytes = try self.bumpIn(&self.regions, .objects, BLOCK_HEADER_BYTES + want);
-        const header: *BlockHeader = @ptrCast(@alignCast(bytes.ptr));
+        const header = valueAt(BlockHeader, bytes, 0);
         header.set(want, false);
         return header.payload()[0..want];
     }
@@ -878,7 +887,7 @@ pub const Allocator = struct {
         if (count == 0) return;
         const cell: [*]align(ALIGNMENT) u8 = @ptrFromInt(start);
         if (count == 1) return pushCons(lists, cell);
-        const run: *FreeRun = @ptrCast(@alignCast(cell));
+        const run = valueIn(FreeRun, cell);
         run.* = .{ .marker = POISON, .next = lists.cons_runs, .second_marker = POISON, .cells = count };
         lists.cons_runs = run;
         lists.cells += count;
@@ -1036,7 +1045,7 @@ pub const Allocator = struct {
             if (reach == .dirty_cards and !current.anyCardDirty()) continue;
             var offset: usize = 0;
             while (offset < current.used) {
-                const header: *BlockHeader = @ptrCast(@alignCast(current.memory.ptr + offset));
+                const header = valueAt(BlockHeader, current.memory, offset);
                 const payload = header.payload();
                 const covered = reach == .everything or
                     current.cardDirty(current.cardOf(@intFromPtr(payload)));
@@ -1175,7 +1184,7 @@ pub const Allocator = struct {
         var offset: usize = 0;
         var run_start: ?usize = null;
         while (offset < region.used) {
-            const header: *BlockHeader = @ptrCast(@alignCast(region.memory.ptr + offset));
+            const header = valueAt(BlockHeader, region.memory, offset);
             const total = BLOCK_HEADER_BYTES + header.size();
             const payload = header.payload();
             const live = !header.isFree() and region.isMarked(@intFromPtr(payload));
@@ -1203,7 +1212,7 @@ pub const Allocator = struct {
 
     /// Turn the bytes from `start` up to `end` into one free block.
     fn releaseRun(self: *Allocator, region: *Region, start: usize, end: usize) void {
-        const header: *BlockHeader = @ptrCast(@alignCast(region.memory.ptr + start));
+        const header = valueAt(BlockHeader, region.memory, start);
         header.set(end - start - BLOCK_HEADER_BYTES, true);
         if (self.quarantine) {
             poison(header.payload(), header.size());

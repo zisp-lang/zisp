@@ -394,7 +394,7 @@ test "the cons window reserves the cells after the one handed out and gives back
     defer allocator.deinit();
     const first = try allocator.allocCons();
     try testing.expectEqual(@intFromPtr(first.ptr) + gc.CONS_BYTES, allocator.cons_window.top);
-    try testing.expect(allocator.cons_window.limit > allocator.cons_window.top);
+    try testing.expectEqual(@intFromPtr(first.ptr) + gc.CONS_WINDOW_BYTES, allocator.cons_window.limit);
 
     allocator.closeConsWindow();
     try testing.expectEqual(@as(usize, 0), allocator.cons_window.limit);
@@ -406,9 +406,9 @@ test "cells taken from the cons window without the allocator are counted once th
     defer allocator.deinit();
     _ = try allocator.allocCons();
     const counted = allocator.stats.generation;
-    allocator.cons_window.top += 2 * gc.CONS_BYTES;
+    allocator.cons_window.top = allocator.cons_window.limit;
     allocator.settleConsWindow();
-    try testing.expectEqual(counted + 2, allocator.stats.generation);
+    try testing.expectEqual(counted + gc.CONS_WINDOW_BYTES / gc.CONS_BYTES - 1, allocator.stats.generation);
 }
 
 test "a sweep gathers dead young cells between survivors into a run the cons window takes whole" {

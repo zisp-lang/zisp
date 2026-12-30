@@ -1,7 +1,7 @@
-// Runs in the home lab's Jenkins: ./test.sh in one pod running the zisp CI
-// image built from docker/. When it passes, Jenkins reports the
-// continuous-integration/jenkins/branch status, which starts
-// .github/workflows/ci.yml on the same commit.
+// Runs in the home lab's Jenkins: ./test.sh and the torture build in their
+// own pods running the zisp CI image built from docker/. When both pass,
+// Jenkins reports the continuous-integration/jenkins/branch status, which
+// starts .github/workflows/ci.yml on the same commit.
 
 def buildPod = '''
   apiVersion: v1
@@ -23,26 +23,47 @@ def buildPod = '''
 '''
 
 pipeline {
-  agent {
-    kubernetes {
-      defaultContainer 'ci'
-      yaml buildPod
-    }
-  }
+  agent none
 
   options {
     disableConcurrentBuilds(abortPrevious: true)
-    timeout(time: 180, unit: 'MINUTES')
   }
 
   stages {
-    stage('test') {
-      steps {
-        sh './test.sh'
-      }
-      post {
-        always {
-          archiveArtifacts artifacts: 'coverage/test/coverage.json', allowEmptyArchive: true
+    stage('checks') {
+      parallel {
+        stage('test') {
+          agent {
+            kubernetes {
+              defaultContainer 'ci'
+              yaml buildPod
+            }
+          }
+          options {
+            timeout(time: 180, unit: 'MINUTES')
+          }
+          steps {
+            sh './test.sh'
+          }
+          post {
+            always {
+              archiveArtifacts artifacts: 'coverage/test/coverage.json', allowEmptyArchive: true
+            }
+          }
+        }
+        stage('torture') {
+          agent {
+            kubernetes {
+              defaultContainer 'ci'
+              yaml buildPod
+            }
+          }
+          options {
+            timeout(time: 7, unit: 'DAYS')
+          }
+          steps {
+            sh 'zig build tests -Dgc-torture=64 --summary all'
+          }
         }
       }
     }

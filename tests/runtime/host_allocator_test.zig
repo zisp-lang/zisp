@@ -94,6 +94,7 @@ test "a host allocator that runs out at any point in booting fails the session a
 }
 
 test "a session that keeps every cons it makes peaks at no more than four times the conses' bytes above a session that keeps none" {
+    if (@import("build_options").gc_torture > 0) return;
     const kept_conses = 400000;
     var idle: CountingHeap = .{};
     var idle_output = std.Io.Writer.Allocating.init(testing.allocator);

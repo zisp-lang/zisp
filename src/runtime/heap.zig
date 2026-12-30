@@ -332,17 +332,13 @@ pub const HeapStructure = extern struct {
     header: HeapHeader,
     name: Value,
     len: u64,
-    pub fn data(self: *HeapStructure) [*]Value {
-        const base: [*]u8 = @ptrCast(self);
-        return @ptrCast(@alignCast(base + @sizeOf(HeapStructure)));
-    }
     pub fn slice(self: *HeapStructure) []Value {
-        return self.data()[0..@intCast(self.len)];
+        const base: [*]align(@alignOf(HeapStructure)) u8 = std.mem.asBytes(self);
+        return std.mem.bytesAsSlice(Value, (base + @sizeOf(HeapStructure))[0 .. @as(usize, @intCast(self.len)) * @sizeOf(Value)]);
     }
     pub fn constSlice(self: *const HeapStructure) []const Value {
-        const base: [*]const u8 = @ptrCast(self);
-        const ptr: [*]const Value = @ptrCast(@alignCast(base + @sizeOf(HeapStructure)));
-        return ptr[0..@intCast(self.len)];
+        const base: [*]align(@alignOf(HeapStructure)) const u8 = std.mem.asBytes(self);
+        return std.mem.bytesAsSlice(Value, (base + @sizeOf(HeapStructure))[0 .. @as(usize, @intCast(self.len)) * @sizeOf(Value)]);
     }
 };
 
@@ -674,7 +670,7 @@ pub const Heap = struct {
     fn create(self: *Heap, comptime T: type) !*T {
         try self.beforeAllocation(@sizeOf(T));
         const bytes = try self.objects.alloc(@sizeOf(T));
-        return @ptrCast(@alignCast(bytes.ptr));
+        return std.mem.bytesAsValue(T, bytes[0..@sizeOf(T)]);
     }
 
     /// Space for an object with a variable-length tail, such as a
@@ -700,7 +696,7 @@ pub const Heap = struct {
         try held.push(cdr_v);
         try self.beforeAllocation(gc.CONS_BYTES);
         const bytes = try self.objects.allocCons();
-        const cell: *Cons = @ptrCast(@alignCast(bytes.ptr));
+        const cell = std.mem.bytesAsValue(Cons, bytes[0..@sizeOf(Cons)]);
         cell.* = .{ .car = car_v, .cdr = cdr_v };
         return Value.fromConsAddr(@intFromPtr(cell));
     }
@@ -1054,7 +1050,7 @@ pub const Heap = struct {
         for (slots) |slot| try held.push(slot);
         const total = @sizeOf(HeapStructure) + slots.len * @sizeOf(Value);
         const buf = try self.createSized(total);
-        const obj: *HeapStructure = @ptrCast(buf.ptr);
+        const obj = std.mem.bytesAsValue(HeapStructure, buf[0..@sizeOf(HeapStructure)]);
         obj.* = .{
             .header = .{ .type_tag = .structure, .size = @intCast(total) },
             .name = name,
@@ -1070,33 +1066,33 @@ pub const Heap = struct {
 /// at is dealt with here.
 fn finalizeObject(context: *anyopaque, object: [*]align(gc.ALIGNMENT) u8) void {
     const self: *Heap = @ptrCast(@alignCast(context));
-    const obj: *HeapObject = @ptrCast(@alignCast(object));
+    const obj = std.mem.bytesAsValue(HeapObject, object[0..@sizeOf(HeapObject)]);
     // A copy the evacuation made owns the storage now.
     if (obj.header.forwarded) return;
     switch (obj.header.type_tag) {
         .string => {
-            const text: *HeapString = @ptrCast(obj);
+            const text: *HeapString = @fieldParentPtr("header", &obj.header);
             // A displaced string borrows its target's storage.
             if (!text.isDisplaced()) self.storage.free(text.allocated());
         },
         .vector => {
-            const array: *HeapArray = @ptrCast(obj);
+            const array: *HeapArray = @fieldParentPtr("header", &obj.header);
             self.storage.free(array.dims[0..array.rank]);
             self.storage.free(array.storage[0..@intCast(array.storage_len)]);
         },
         .bignum => {
-            const big: *HeapBignum = @ptrCast(obj);
+            const big: *HeapBignum = @fieldParentPtr("header", &obj.header);
             self.storage.free(@constCast(big.limbs[0..@intCast(big.len)]));
         },
         .hash_table => {
-            const table: *HeapHashTable = @ptrCast(@alignCast(obj));
+            const table: *HeapHashTable = @fieldParentPtr("header", &obj.header);
             var buckets = table.buckets.valueIterator();
             while (buckets.next()) |bucket| bucket.deinit(self.storage);
             table.buckets.deinit(self.storage);
             table.entries.deinit(self.storage);
         },
         .stream => {
-            const stream: *HeapStream = @ptrCast(@alignCast(obj));
+            const stream: *HeapStream = @fieldParentPtr("header", &obj.header);
             stream.output.deinit(self.storage);
             stream.tokens.deinit(self.storage);
             if (stream.circle) |state| {
