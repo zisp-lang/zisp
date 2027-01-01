@@ -345,7 +345,7 @@ test "subtypep corpus" {
 
 test "unwind-protect corpus" {
     const checked = try runCorpus("unwind-protect", @embedFile("lisp/unwind-protect-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 22), checked);
+    try testing.expectEqual(@as(u32, 24), checked);
 }
 
 test "defclass, slot options and slot access corpus" {

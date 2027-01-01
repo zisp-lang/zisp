@@ -898,12 +898,19 @@ fn unwindProtect(ev: *Evaluator, args: Value) Error!Value {
         var saved_tv = ev.heap.protect();
         defer saved_tv.close();
         for (ev.transfer_values.items) |v| try saved_tv.push(v);
+        // The condition rides with the failure, so a cleanup that exits
+        // non-locally drops it and one that catches an error does not
+        // take it.
+        try saved_tv.push(ev.error_condition);
+        ev.error_condition = .{ .raw = 0 };
 
         _ = try prognBody(ev, cleanup);
 
+        const carried = saved_tv.items();
+        ev.error_condition = carried[carried.len - 1];
         ev.restoreTransferState(saved);
         ev.transfer_values.clearRetainingCapacity();
-        try ev.transfer_values.appendSlice(ev.allocator, saved_tv.items());
+        try ev.transfer_values.appendSlice(ev.allocator, carried[0 .. carried.len - 1]);
         return err;
     };
 

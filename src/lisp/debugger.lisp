@@ -207,6 +207,26 @@ fails."
   (handler-case (princ-to-string (%coerce-caught caught))
     (error () nil)))
 
+(defun %uncaught-context (caught)
+  "The lines that follow the report of the error CAUGHT stands for when it
+ends the program: the top-level form it was signaled in and the calls
+in progress. NIL when it was not the error `invoke-debugger` last saw."
+  (let ((uncaught *%uncaught*))
+    (setq *%uncaught* nil)
+    (when (and uncaught (eq (first uncaught) (%coerce-caught caught)))
+      (let ((form (second uncaught))
+            (entries (third uncaught)))
+        (when (or form entries)
+          (string-right-trim
+           '(#\Newline)
+           (with-output-to-string (stream)
+             (when form
+               (format stream "zisp: in the form at ~a:~d~%"
+                       (enough-namestring (first form)) (second form)))
+             (when entries
+               (format stream ";; Backtrace:~%")
+               (%print-backtrace entries stream)))))))))
+
 (defun %debug-top-level-failure (caught)
   "Enter the debugger for a failure that unwound to the REPL before one
 could be: a native's, or a condition re-signaled on the way out. True

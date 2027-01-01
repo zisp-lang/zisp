@@ -315,12 +315,14 @@ pub const VM = struct {
             },
             .cleanup => {
                 const carried = ev.transfer_values.items;
-                if (self.sp + carried.len + 6 + fr.code.max_stack > self.stack.len) return Error.StackExhausted;
+                if (self.sp + carried.len + 7 + fr.code.max_stack > self.stack.len) return Error.StackExhausted;
                 for (carried) |v| self.push(v);
                 self.push(Value.fromFixnum(@intCast(carried.len)));
                 self.push(Value.fromFixnum(@intCast(ev.return_id)));
                 self.push(Value.fromFixnum(@intCast(ev.go_id)));
                 self.push(ev.go_target);
+                self.push(ev.error_condition);
+                ev.error_condition = .{ .raw = 0 };
                 self.push(Value.fromFixnum(@intCast(ev.throw_id)));
                 self.push(Value.fromFixnum(@intFromError(err)));
             },
@@ -1543,13 +1545,14 @@ pub const VM = struct {
             run.sp -= count + 2;
         } else {
             run.ev.throw_id = @intCast(run.stack[run.sp - 2].toFixnum());
-            run.ev.go_target = run.stack[run.sp - 3];
-            run.ev.go_id = @intCast(run.stack[run.sp - 4].toFixnum());
-            run.ev.return_id = @intCast(run.stack[run.sp - 5].toFixnum());
-            const count: usize = @intCast(run.stack[run.sp - 6].toFixnum());
+            run.ev.error_condition = run.stack[run.sp - 3];
+            run.ev.go_target = run.stack[run.sp - 4];
+            run.ev.go_id = @intCast(run.stack[run.sp - 5].toFixnum());
+            run.ev.return_id = @intCast(run.stack[run.sp - 6].toFixnum());
+            const count: usize = @intCast(run.stack[run.sp - 7].toFixnum());
             run.ev.transfer_values.clearRetainingCapacity();
-            try run.ev.transfer_values.appendSlice(run.ev.allocator, run.stack[run.sp - 6 - count .. run.sp - 6]);
-            run.sp -= count + 6;
+            try run.ev.transfer_values.appendSlice(run.ev.allocator, run.stack[run.sp - 7 - count .. run.sp - 7]);
+            run.sp -= count + 7;
             const err: anyerror = @errorFromInt(@as(u16, @intCast(code)));
             return @as(Error, @errorCast(err));
         }

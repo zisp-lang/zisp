@@ -63,6 +63,28 @@ test "an uncaught error from inside the implementation prints its report" {
     try testing.expectEqualStrings("zisp: error: 5 is not of type LIST.\n", outcome.stderr);
 }
 
+test "an uncaught error in a script prints the form's file and line and a backtrace after its report" {
+    const outcome = try run("\"$0\" tests/lisp/uncaught-error-script.lisp");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(
+        "zisp: error: 5 is not of type LIST.\n" ++
+            "zisp: in the form at tests/lisp/uncaught-error-script.lisp:4\n" ++
+            ";; Backtrace:\n" ++
+            ";;   0: (INNER 5) at tests/lisp/uncaught-error-script.lisp:2:22\n" ++
+            ";;   1: (OUTER 5) at tests/lisp/uncaught-error-script.lisp:4:1\n",
+        outcome.stderr,
+    );
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}
+
+test "an error a cleanup dropped is not reported for a later failure to read the script" {
+    const outcome = try run("\"$0\" tests/lisp/dropped-error-script.lisp");
+    defer outcome.deinit();
+    try testing.expect(std.mem.startsWith(u8, outcome.stderr, "zisp: error: End of file"));
+    try testing.expect(std.mem.indexOf(u8, outcome.stderr, "INNER") == null);
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}
+
 test "a failure inside the debugger hook is reported once and exits with 1" {
     const outcome = try run("\"$0\" -q --batch --eval '(defun step-one (x) (car x))' --eval '(let ((*debugger-hook* (lambda (condition hook) (declare (ignore condition hook)) (car 6)))) (step-one 5))'");
     defer outcome.deinit();
@@ -86,6 +108,22 @@ test "the end of the input at the Step> prompt runs the form to the end" {
     const outcome = try run("printf '%s\\n' '(step (+ 1 2))' | \"$0\" -q");
     defer outcome.deinit();
     try testing.expectEqualStrings("* (+ 1 2)\nStep> 3\n* \n", outcome.stdout);
+}
+
+test "the end of the input at the Debug> prompt aborts once and the REPL exits" {
+    const outcome = try run("printf 'q\\n' | \"$0\" -q");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(
+        "* ;; Debugger entered on UNBOUND-VARIABLE:\n" ++
+            ";;   The variable Q is unbound.\n" ++
+            ";; Restarts:\n" ++
+            ";;   0: [USE-VALUE] Use a value in place of Q.\n" ++
+            ";;   1: [STORE-VALUE] Set the value of Q.\n" ++
+            ";;   2: [ABORT] Return to the top level.\n" ++
+            "Debug> ;; Aborted.\n* \n",
+        outcome.stdout,
+    );
+    try testing.expectEqual(@as(u8, 0), outcome.code);
 }
 
 test "inspect shows the parts of a list, a structure, an instance and a hash table, selects a part and goes back" {

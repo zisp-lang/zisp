@@ -249,6 +249,8 @@ pub const Evaluator = struct {
     // A native failure's report, as a format control followed by its
     // arguments. The innermost raise site that has one records it.
     error_report: Value = .{ .raw = 0 },
+    /// Where the top-level form being loaded was read.
+    running_form: ?source_pos.SourcePosition = null,
     // The function an arithmetic failure came from, and its arguments.
     error_operation: Value = .{ .raw = 0 },
     error_operands: Value = .{ .raw = 0 },
@@ -947,6 +949,10 @@ pub const Evaluator = struct {
         return Error.HeapExhausted;
     }
 
+    fn isTrue(cell: Value) bool {
+        return !cell.equalsRaw(value.NIL) and !cell.equalsRaw(value.SPECIAL_UNBOUND);
+    }
+
     fn offerFailure(self: *Evaluator, err: Error) Error {
         switch (err) {
             Error.BlockReturn, Error.Go, Error.Throw, Error.Quit, Error.OutOfMemory => return err,
@@ -959,16 +965,15 @@ pub const Evaluator = struct {
         const interactive_cell = symbol_mod.symbol(interactive_sym).value_cell;
         const hook_sym = self.interner.intern("*DEBUGGER-HOOK*") catch return err;
         const hook_cell = symbol_mod.symbol(hook_sym).value_cell;
-        const interactive = (!interactive_cell.equalsRaw(value.NIL) and
-            !interactive_cell.equalsRaw(value.SPECIAL_UNBOUND)) or
-            (!hook_cell.equalsRaw(value.NIL) and !hook_cell.equalsRaw(value.SPECIAL_UNBOUND));
+        const report_sym = self.interner.intern("*%REPORT-UNCAUGHT*") catch return err;
+        const interactive = isTrue(interactive_cell) or isTrue(hook_cell) or
+            isTrue(symbol_mod.symbol(report_sym).value_cell);
         // A failure inside a handler is recorded even with no handler left
         // to take it, so the frames it unwinds through do not offer it to
         // the handler that is running.
         const running_sym = self.interner.intern("*%RUNNING-HANDLER*") catch return err;
         const running_cell = symbol_mod.symbol(running_sym).value_cell;
-        const in_handler = !running_cell.equalsRaw(value.NIL) and
-            !running_cell.equalsRaw(value.SPECIAL_UNBOUND);
+        const in_handler = isTrue(running_cell);
         if (!handled and !interactive and !in_handler) return err;
         const coerce = self.env.lookupFunction(self.interner.intern("%COERCE-CAUGHT") catch return err) orelse return err;
         const run_handlers = self.env.lookupFunction(self.interner.intern("%RUN-HANDLERS") catch return err) orelse return err;

@@ -604,6 +604,12 @@ error with restarts to use a value in its place or to store one."
 ;; someone for the default debugger to ask.
 (defvar *%interactive-debugger* nil)
 
+;; True where an error no handler takes ends the program. The condition
+;; is kept here with where it was signaled, as `(condition form-position
+;; backtrace-entries)`, for the report the program ends with.
+(defvar *%report-uncaught* nil)
+(defvar *%uncaught* nil)
+
 (defun invoke-debugger (condition)
   "Hand CONDITION to `*debugger-hook*`, bound to nil while it runs so a
 failure inside the hook does not reach it again, and then to the default
@@ -616,6 +622,8 @@ returns, the condition unwinds to whatever catches it."
         (funcall hook condition hook))))
   (when *%interactive-debugger*
     (%default-debugger condition))
+  (when *%report-uncaught*
+    (setq *%uncaught* (list condition (%running-form-position) (%backtrace-entries 1))))
   (%raise-condition condition (%condition-raise-kind condition)))
 
 ;;; --- handling ---

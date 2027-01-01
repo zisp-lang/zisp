@@ -834,11 +834,11 @@ Phase 13: Fix Bugs Found While Writing the Manual
 
 Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a test under `tests/` runs the input shown and passes on the behavior given.
 
-- [ ] 13.1. Crashes and hangs
+- [x] 13.1. Crashes and hangs
   - [x] 13.1.1. A `handler-bind` handler running `(return-from nil 1)` with no enclosing block segfaults: `(handler-bind ((error (lambda (c) (return-from nil 1)))) (block nil (error "x")))`. Acceptance: it signals `control-error`, as the same `return-from` in a plain lambda does
   - [x] 13.1.2. An FFI call with a wrong-type argument segfaults: `(strlen 1)` on a `:pointer` parameter and `(atoi 1)` on a `:string` parameter. Acceptance: each signals `type-error`
   - [x] 13.1.3. `(loop for i from 1 to 10 by 0 collect i)` and `... by -1 ...` run forever. Acceptance: a `by` step that is not a positive number signals `type-error`
-  - [ ] 13.1.4. `printf 'q\n' | zisp -q` never ends: the debugger aborts at end of input, the REPL reads `q` again instead of moving past it, and later rounds print the variable's name from freed memory. Acceptance: a test pipes that input to the REPL and gets exactly one debugger banner in the output and an exit
+  - [x] 13.1.4. `printf 'q\n' | zisp -q` never ends: the debugger aborts at end of input, the REPL reads `q` again instead of moving past it, and later rounds print the variable's name from freed memory. Acceptance: a test pipes that input to the REPL and gets exactly one debugger banner in the output and an exit
 - [ ] 13.2. The command line and the REPL
   - [x] 13.2.1. An uncaught error in a script or `--eval` prints only the condition type, as `zisp: error: ProgramError` for `(error "Stock file is empty.")`. Acceptance: the condition's report is printed
   - [x] 13.2.2. `--eval '(load "nothing.lisp")'` reports `ProgramError` where `--load nothing.lisp` reports `FileError`. Acceptance: both report a `file-error` naming the file
@@ -847,7 +847,7 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.2.5. A script starting with `#!/usr/bin/env zisp` fails with `ReaderError`. Acceptance: a first line starting with `#!` is skipped, and a script with it runs when made executable
   - [x] 13.2.6. `*standard-input*` is an empty string stream: `printf 'a\nb\n' | zisp script.lisp` reads nothing, `(read-line)` under `--batch` signals end of file, and `y-or-n-p` cannot read piped input. Acceptance: `*standard-input*` reads the process's stdin
   - [x] 13.2.7. `*error-output*` writes to stdout, and the six standard stream variables hold one console stream rather than synonym streams. Acceptance: `*error-output*` writes to stderr, and `(synonym-stream-symbol *standard-output*)` returns a symbol
-  - [ ] 13.2.8. An uncaught error in a script prints only the report, such as `zisp: error: 5 is not of type LIST.` for a script whose `outer` calls `inner` with 5. Acceptance: it also prints the file and line of the form that was running and a backtrace that lists INNER and OUTER, to `*error-output*`, and the exit code stays 1
+  - [x] 13.2.8. An uncaught error in a script prints only the report, such as `zisp: error: 5 is not of type LIST.` for a script whose `outer` calls `inner` with 5. Acceptance: it also prints the file and line of the form that was running and a backtrace that lists INNER and OUTER, to `*error-output*`, and the exit code stays 1
   - [ ] 13.2.9. `ext:*command-line-arguments*` exists only when zisp runs a script file, so `zisp --batch -e '(print ext:*command-line-arguments*)' -- a b` fails to read the symbol. Acceptance: the symbol is always present, that command prints `("a" "b")`, and with no arguments after `--` it prints NIL
 - [ ] 13.3. Condition reports and slots
   - [x] 13.3.1. Arithmetic, file, end-of-file and parse errors have no report: `(princ-to-string c)` gives `"#<DIVISION-BY-ZERO>"`, `"#<FILE-ERROR>"`, `"#<PARSE-ERROR>"`. Several `program-error`s print as `#<PROGRAM-ERROR>`. Acceptance: each prints a message naming what failed

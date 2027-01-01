@@ -10,6 +10,7 @@ const function = @import("../eval/function.zig");
 const eval_mod = @import("../eval/eval.zig");
 const env_mod = @import("../eval/env.zig");
 const bytecode = @import("../compiler/bytecode.zig");
+const source_pos = @import("../runtime/source_pos.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -26,6 +27,7 @@ pub fn registerFrames(ev: *Evaluator) !void {
     _ = try ev.defineNative("%FRAME-ARGUMENTS", &frameArgumentsFn);
     _ = try ev.defineNative("%FRAME-FORM", &frameFormFn);
     _ = try ev.defineNative("%FRAME-POSITION", &framePositionFn);
+    _ = try ev.defineNative("%RUNNING-FORM-POSITION", &runningFormPositionFn);
     _ = try ev.defineNative("%FRAME-TAIL-CALLERS", &frameTailCallersFn);
     _ = try ev.defineNative("%FRAME-LOCALS", &frameLocalsFn);
     function.asFunction(try ev.defineNative("%FRAME-EVAL", &frameEvalFn)).preserves_values = true;
@@ -125,20 +127,24 @@ fn framePositionFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 1) return Error.WrongArgCount;
     const frame = try frameAt(ev, args[0]);
-    if (frame.position) |written| {
-        var held = ev.heap.protect();
-        defer held.close();
-        try held.push(try ev.heap.allocString(written.file));
-        try held.push(Value.fromFixnum(written.line));
-        try held.push(Value.fromFixnum(written.column));
-        return ev.heap.list(held.items());
-    }
+    if (frame.position) |written| return positionList(ev, .{ .file = written.file, .line = written.line, .column = written.column });
     return positionOf(ev, frame.form);
 }
 
 fn positionOf(ev: *Evaluator, form: Value) Error!Value {
     const table = ev.positions orelse return value.NIL;
-    const pos = table.userPosition(form) orelse return value.NIL;
+    return positionList(ev, table.userPosition(form) orelse return value.NIL);
+}
+
+/// `(%running-form-position)`: `(file line column)` for the top-level
+/// form being loaded, or nil.
+fn runningFormPositionFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 0) return Error.WrongArgCount;
+    return positionList(ev, ev.running_form orelse return value.NIL);
+}
+
+fn positionList(ev: *Evaluator, pos: source_pos.SourcePosition) Error!Value {
     var held = ev.heap.protect();
     defer held.close();
     try held.push(try ev.heap.allocString(pos.file));

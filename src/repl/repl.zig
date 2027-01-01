@@ -232,6 +232,12 @@ pub const Repl = struct {
         } else {
             try printer.write(self.gpa, w, report, format.princSettings(&self.ev));
         }
+        const context_fn = self.ev.env.lookupFunction(try self.interner.intern("%UNCAUGHT-CONTEXT")).?;
+        const context = self.ev.callFunction(context_fn, &.{caught}) catch value.NIL;
+        if (!context.equalsRaw(value.NIL)) {
+            try w.writeAll("\n");
+            try printer.write(self.gpa, w, context, format.princSettings(&self.ev));
+        }
     }
 
     /// Read every form in `source`, evaluate each, and (when `print` is set)
@@ -255,6 +261,15 @@ pub const Repl = struct {
 
     /// Read and evaluate every form in the file at `path`, discarding values.
     pub fn loadFile(self: *Repl, path: []const u8) Error!void {
+        try builtins.system.loadPath(&self.ev, path);
+    }
+
+    /// `loadFile` for a script, keeping where an error no handler takes
+    /// was signaled, for `writeFailure` to print after its report.
+    pub fn loadScript(self: *Repl, path: []const u8) Error!void {
+        const mark = self.ev.dynamicMark();
+        defer self.ev.unwindSpecials(mark);
+        try self.ev.bindSpecial(try self.interner.intern("*%REPORT-UNCAUGHT*"), value.T);
         try builtins.system.loadPath(&self.ev, path);
     }
 

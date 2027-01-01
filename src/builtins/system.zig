@@ -422,6 +422,9 @@ fn evalForms(ev: *Evaluator, rd: *reader_mod.Reader, print: bool) Error!void {
         var held = ev.heap.protect();
         defer held.close();
         try held.push(f);
+        const outer_form = ev.running_form;
+        defer ev.running_form = outer_form;
+        ev.running_form = if (ev.positions) |table| table.userPosition(f) else null;
         const result = try ev.evalTopLevel(f);
         if (print) {
             try held.push(result);

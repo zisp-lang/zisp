@@ -102,7 +102,7 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan, start: zisp.repl.
     if (repl.ev.quit_code == null) {
         if (plan.script) |path| {
             try bindCommandLineArgs(repl, plan.script_args);
-            repl.loadFile(path) catch |e| {
+            repl.loadScript(path) catch |e| {
                 if (e != error.Quit) {
                     try out.flush();
                     reportError(repl, io, e);

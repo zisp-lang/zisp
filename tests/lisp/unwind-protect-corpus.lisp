@@ -202,3 +202,22 @@
                      (unwind-protect (note :cleanup-a) (note :cleanup-b))
                      (note :cleanup-c)))))
        '((:thrown) (:cleanup-a :cleanup-b :cleanup-c)))
+
+;; --- an error dropped by a cleanup ---
+
+;; An error a cleanup's return-from drops leaves nothing behind for the
+;; next error a handler takes.
+(eq (progn
+      (block drop
+        (unwind-protect (error "Stock file is empty.")
+          (return-from drop nil)))
+      (handler-case (car 5) (type-error () :caught)))
+    :caught)
+
+;; A cleanup run for an error catches an error of its own, not the one in
+;; flight.
+(eql (catch :done
+       (unwind-protect (error "Stock file is empty.")
+         (throw :done (handler-case (car 6)
+                        (type-error (condition) (type-error-datum condition))))))
+     6)
