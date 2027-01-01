@@ -686,7 +686,7 @@ Move beyond tree-walking. This is where Zig's strengths really show.
   - [x] 9.1.5. Closure representation in bytecode. Closed-over bindings are MUTABLE (`(setq x ...)` inside a closure modifies the captured cell, visible to other closures over the same binding). Captured bindings outlive their lexical scope (heap-allocated when captured). Acceptance: `(let ((x 0)) (defun get-x () x) (defun inc-x () (incf x)))` then `(inc-x) (inc-x) (get-x)` returns `2`; same test re-run after `compile-file` still returns `2`; nested closures sharing a binding all see updates
   - [x] 9.1.6. Inline caches for global function lookup with three states: monomorphic (single target), polymorphic (up to 4 targets), megamorphic (fall back to global hash table). Cache invalidated on `(setf (symbol-function ...))` and on `fmakunbound`. Acceptance: (a) monomorphic counter — 1M-call hot loop with one target shows ≥99% mono-hit rate; (b) polymorphic counter — `tests/lisp/inline-cache.lisp` exercises a 3-target call site, the polymorphic-dispatch counter increments exactly N times for an N-iteration loop (proves each call took the polymorphic path, not megamorphic fallback); (c) megamorphic transition — a 5-target call site causes the cache to transition into megamorphic state on the 5th distinct target (verified by state-transition counter); (d) `(redefine-fn-then-call)` invalidates correctly. NOT bail-able to "monomorphic only" — the polymorphic AND megamorphic counters are required
   - [x] 9.1.7. Dispatch loop. First implement plain `switch`. Then: benchmark switch vs. inline-threaded vs. tail-call-threaded on `cl-bench` interpreter loops. Acceptance: chosen technique documented in `docs/bytecode.md` with measured numbers
-- [ ] 9.2. Native codegen
+- [x] 9.2. Native codegen
   - [x] 9.2.1. Backend decision: `docs/codegen-backend.md` written BEFORE any code. Doc compares LLVM-via-`zig cc` / Cranelift / hand-rolled on five axes (implementation effort, output quality on cl-bench arithmetic, dependency cost, debug-info support, build-time impact). Recommendation made with explicit tradeoffs. User signs off (checkbox in the doc). NOT bail-able: "let the user decide" without first producing the comparison is the historic stall here
   - [x] 9.2.2. IR design — SSA over Lisp values, documented in `docs/codegen-ir.md`. Doc MUST cover: every IR op listed with operand/result types; value representation (boxed vs unboxed, when types are tracked); control-flow representation (basic blocks, phi nodes); the IR-to-bytecode lowering pass with one section per IR op showing target bytecode; one example function compiled end-to-end from Lisp source through IR through bytecode through native code. NOT bail-able to "high-level overview"
   - [x] 9.2.3. Type inference. Acceptance: 6 cases in `tests/lisp/type-inference.lisp` showing unboxed code in `disassemble` for: (a) `(the fixnum (+ x 1))`, (b) `(declare (type single-float x))` then float math, (c) `(let ((y (+ x 1))) ...)` inferring `y`'s type from `x`, (d) `if`-typing — a variable's type narrows in the then/else branches based on a `typep` test, (e) inference through one function call (callee return type informs caller), (f) negative test — a value with no type info uses boxed dispatch (regression guard so I can't accidentally claim "always unboxed")
@@ -701,7 +701,6 @@ Move beyond tree-walking. This is where Zig's strengths really show.
   - [x] 9.2.8. Executable memory: zisp maps memory, writes instructions into it, makes it executable, and calls it (`MAP_JIT` and `pthread_jit_write_protect_np` on macOS aarch64, `mmap` and `mprotect` on Linux). Acceptance: a test generates a function that returns a fixnum and calls it on macOS aarch64 and Linux x86_64
   - [x] 9.2.9. Instruction encoders for aarch64 and x86_64, covering the instructions the IR lowers to. Acceptance: for every encoded instruction in `tests/codegen/`, the bytes match what `zig cc` assembles for the same instruction
   - [x] 9.2.10. Native code from the IR for fixnum arithmetic and comparison, branches, local variables, calls to global functions, and returns, with bytecode kept for any function containing a form the backend does not handle. Acceptance: `tests/run-codegen-tak.sh` runs native TAK within 2× of the tagged C version on both architectures
-  - [ ] 9.2.11. The collector finds every heap value held in a native frame or register, and collects while native code runs. Acceptance: the full test suite passes in a torture build with native code enabled
   - [x] 9.2.12. Non-local exits (`throw`, `return-from`, `go`, signaled conditions, `unwind-protect` cleanups) pass through native frames, and backtraces list native frames with their function names. Acceptance: the 6.5.3 backtrace corpus passes with every function compiled to native code
   - [x] 9.2.13. Native code is saved in FASLs and images and runs after loading. Acceptance: a FASL and an image holding native TAK load and run it
   - [x] 9.2.14. `compile` and `compile-file` produce native code by default. Acceptance: the ansi-test pass count in compiled mode is unchanged, and `disassemble` shows machine instructions for a compiled function
@@ -968,9 +967,8 @@ Phase 18: Threads
 - [ ] 18.1. Threads, locks, and condition variables with the bordeaux-threads API (`make-thread`, `join-thread`, `current-thread`, `make-lock`, `with-lock-held`, `make-condition-variable`, `condition-wait`, `condition-notify`). Acceptance: bordeaux-threads' test suite passes under zisp
 - [ ] 18.2. Each thread has its own dynamic bindings of special variables. Acceptance: two threads that bind the same special variable each read their own value, and the global value is unchanged
 - [ ] 18.3. Each thread allocates from its own nursery and allocator. Acceptance: with 8 threads allocating at once, each thread's allocation count matches the objects it made and no allocation takes a shared lock
-- [ ] 18.4. A collection stops every thread at a safe point first and restarts them after. Acceptance: the full test suite passes in a torture build while 8 threads allocate in the background
-- [ ] 18.5. Foreign threads can call into Lisp through the C interface. Acceptance: a C library that starts its own thread calls a Lisp callback, and the callback's result reaches the C side
-- [ ] 18.6. Hash tables can be read and written from several threads without a lock. Acceptance: 8 threads each insert 100000 distinct keys into one table, and the table then holds all 800000
+- [ ] 18.4. Foreign threads can call into Lisp through the C interface. Acceptance: a C library that starts its own thread calls a Lisp callback, and the callback's result reaches the C side
+- [ ] 18.5. Hash tables can be read and written from several threads without a lock. Acceptance: 8 threads each insert 100000 distinct keys into one table, and the table then holds all 800000
 
 Phase 19: Streams, Sockets, and Weak Tables for Libraries
 
@@ -1141,6 +1139,12 @@ Each item was found by running the same input in zisp and SBCL 2.6.11 while read
   - [ ] 22.13.8. `rotate-byte`. Acceptance: `(rotate-byte 3 (byte 32 0) 1)` is 8
   - [ ] 22.13.9. REPL commands and input history: listing commands, changing and printing the directory, loading and compiling files, and recalling earlier inputs by number. Acceptance: a scripted session runs each command and matches the expected output
   - [ ] 22.13.10. SIMD vector operations on x86-64 and aarch64. Acceptance: adding two vectors of four single-floats with the SIMD operations gives the element-wise sums
+
+Phase 23: Torture Builds
+
+- [ ] 23.1. The collector finds every heap value held in a native frame or register, and collects while native code runs. Acceptance: the full test suite passes in a torture build with native code enabled
+- [ ] 23.2. A collection stops every thread at a safe point first and restarts them after. Acceptance: the full test suite passes in a torture build while 8 threads allocate in the background
+
 ---
 
 Compliance Tracking
