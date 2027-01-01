@@ -86,6 +86,7 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan, start: zisp.repl.
     defer if (comptime line_editing) if (editor) |*line_editor| line_editor.deinit();
     repl.ev.console_source = try consoleSource(gpa, io, out, &in_buf, &stdin_reader, &editor);
 
+    try bindCommandLineArgs(repl, plan.script_args);
     for (plan.ops) |op| {
         const result = switch (op) {
             .eval => |expr| repl.evalForms(expr, true),
@@ -101,7 +102,6 @@ fn runPlan(gpa: std.mem.Allocator, io: std.Io, plan: cli.Plan, start: zisp.repl.
 
     if (repl.ev.quit_code == null) {
         if (plan.script) |path| {
-            try bindCommandLineArgs(repl, plan.script_args);
             repl.loadScript(path) catch |e| {
                 if (e != error.Quit) {
                     try out.flush();
@@ -186,10 +186,10 @@ fn reportError(repl: *zisp.repl.Repl, io: std.Io, e: anyerror) void {
     w.writeAll("\n") catch return;
 }
 
-/// Bind `*command-line-arguments*` to a list of the script's arguments.
-fn bindCommandLineArgs(repl: *zisp.repl.Repl, script_args: []const []const u8) !void {
+/// Bind `*command-line-arguments*` to a list of `args`.
+fn bindCommandLineArgs(repl: *zisp.repl.Repl, args: []const []const u8) !void {
     var builder = repl.ev.heap.listBuilder();
-    for (script_args) |arg| {
+    for (args) |arg| {
         try builder.append(try repl.ev.heap.allocString(arg));
     }
     const list = builder.finish();

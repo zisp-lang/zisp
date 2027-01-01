@@ -25,7 +25,8 @@ pub const Plan = struct {
     quiet: bool = false,
     /// `--script FILE` or a bare positional FILE.
     script: ?[]const u8 = null,
-    /// Arguments following the script, bound to `*command-line-arguments*`.
+    /// Arguments following the script or `--`, bound to
+    /// `*command-line-arguments*`.
     script_args: []const []const u8 = &.{},
     /// `--image FILE` — start from a saved image instead of the boot
     /// sources.
@@ -138,11 +139,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
             break;
         }
         if (std.mem.eql(u8, arg, "--")) {
-            const rest = args[i + 1 ..];
-            if (rest.len > 0) {
-                script = rest[0];
-                script_args = rest[1..];
-            }
+            script_args = args[i + 1 ..];
             break;
         }
         if (arg.len > 1 and arg[0] == '-') {
@@ -156,7 +153,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const []const u8) std.mem
     }
 
     const ops_slice = try ops.toOwnedSlice(allocator);
-    if (ops_slice.len == 0 and script == null and !batch and !quiet and image == null and heap_size == null) {
+    if (ops_slice.len == 0 and script == null and script_args.len == 0 and !batch and !quiet and image == null and heap_size == null) {
         allocator.free(ops_slice);
         return .repl;
     }
@@ -213,7 +210,8 @@ pub const HELP_TEXT =
     \\    --image FILE        Start from an image ext:save-image wrote
     \\    --heap-size SIZE    Limit the heap to SIZE, such as 512MB or 2GB
     \\                        (default: half the machine's memory)
-    \\    --                  End of options
+    \\    --                  End of options; remaining args bound to
+    \\                        *command-line-arguments*
     \\
     \\See https://zisp.org/docs/cli for the full reference.
     \\

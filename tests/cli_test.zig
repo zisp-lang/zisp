@@ -170,12 +170,14 @@ test "a bare positional is treated as a script" {
     try testing.expectEqualStrings("arg", action.run.script_args[0]);
 }
 
-test "-- ends option processing and treats the next arg as a script" {
+test "-- ends option processing and keeps every later arg as an argument" {
     const args = [_][]const u8{ "--", "--bogus", "x" };
     const action = try parse(&args);
     defer action.run.deinit(testing.allocator);
-    try testing.expectEqualStrings("--bogus", action.run.script.?);
-    try testing.expectEqual(@as(usize, 1), action.run.script_args.len);
+    try testing.expect(action.run.script == null);
+    try testing.expectEqual(@as(usize, 2), action.run.script_args.len);
+    try testing.expectEqualStrings("--bogus", action.run.script_args[0]);
+    try testing.expectEqualStrings("x", action.run.script_args[1]);
 }
 
 test "-- with nothing after it falls through to the repl" {
@@ -192,16 +194,16 @@ test "ops before a script are preserved" {
     try testing.expectEqualStrings("main.lisp", action.run.script.?);
 }
 
-test "ops before -- and a script after are both kept" {
+test "ops before -- and the arguments after it are both kept" {
     const args = [_][]const u8{ "--load", "init.lisp", "--", "run.lisp", "a" };
     const action = try parse(&args);
     defer action.run.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 1), action.run.ops.len);
     try testing.expect(action.run.ops[0] == .load);
     try testing.expectEqualStrings("init.lisp", action.run.ops[0].load);
-    try testing.expectEqualStrings("run.lisp", action.run.script.?);
-    try testing.expectEqual(@as(usize, 1), action.run.script_args.len);
-    try testing.expectEqualStrings("a", action.run.script_args[0]);
+    try testing.expect(action.run.script == null);
+    try testing.expectEqual(@as(usize, 2), action.run.script_args.len);
+    try testing.expectEqualStrings("run.lisp", action.run.script_args[0]);
 }
 
 test "--version wins after ops have been collected and frees them" {

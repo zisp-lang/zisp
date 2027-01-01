@@ -50,6 +50,18 @@ test "posix-getenv reads a set environment variable and NIL for an unset one" {
     try testing.expectEqualStrings("(\"/var/stock.txt\" NIL)\n", outcome.stdout);
 }
 
+test "the arguments after -- are the command-line arguments an --eval reads" {
+    const outcome = try run("\"$0\" --batch -e '(print ext:*command-line-arguments*)' -- a b");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("\n(\"a\" \"b\") (\"a\" \"b\")\n", outcome.stdout);
+}
+
+test "the command-line arguments are NIL when nothing follows --" {
+    const outcome = try run("\"$0\" --batch -e '(print ext:*command-line-arguments*)' --");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("\nNIL NIL\n", outcome.stdout);
+}
+
 test "an uncaught error prints its condition's report and exits with 1" {
     const outcome = try run("\"$0\" -q --batch --eval '(error \"Stock file is empty.\")'");
     defer outcome.deinit();
