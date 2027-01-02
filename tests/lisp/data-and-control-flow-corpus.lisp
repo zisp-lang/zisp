@@ -157,3 +157,23 @@
 
 (and (functionp (symbol-function 'block))
      (functionp (fdefinition 'setq)))
+
+;; defun and defmacro keep the docstring at the front of the body, after
+;; any declarations, and a body whose only form is a string has none.
+(progn
+  (defun corpus-documented (count) "Order COUNT more units." count)
+  (defun (setf corpus-documented) (count) "Set the reorder count." count)
+  (defun corpus-declared (count) (declare (ignore count)) "Declared first." nil)
+  (defmacro corpus-documented-macro (&body body) "Run BODY." `(progn ,@body))
+  (defun corpus-undocumented () "the value")
+  (defun corpus-plain (count) count)
+  (defun corpus-empty ())
+  (equal (list (documentation 'corpus-documented 'function)
+               (documentation '(setf corpus-documented) 'function)
+               (documentation 'corpus-declared 'function)
+               (documentation 'corpus-documented-macro 'function)
+               (documentation 'corpus-undocumented 'function)
+               (documentation 'corpus-plain 'function)
+               (documentation 'corpus-empty 'function))
+         '("Order COUNT more units." "Set the reorder count." "Declared first."
+           "Run BODY." nil nil nil)))

@@ -895,7 +895,7 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.9.2. An unhandled error in the browser loader's `evaluate()` enters the debugger, which reads the rest of that text as debugger input, and `ok` stays true. Acceptance: `evaluate()` returns the error's report with `ok` false and the rest of the text unread
 - [ ] 13.10. Time, documentation, and the environment
   - [x] 13.10.1. `get-decoded-time` and `decode-universal-time` with no time zone return UTC with zone 0 instead of local time. Acceptance: with `TZ=America/Chicago` in December, `(get-decoded-time)` returns zone 6 and the hour the `date` command shows, and with `TZ=UTC` it returns zone 0
-  - [ ] 13.10.2. `(documentation 'f 'function)` returns NIL after `(defun f () "doc" 1)`. Acceptance: it returns `"doc"`, for `defun`, `defmacro` and `defgeneric`, interpreted and compiled, and after the file is loaded from a FASL
+  - [x] 13.10.2. `(documentation 'f 'function)` returns NIL after `(defun f () "doc" 1)`. Acceptance: it returns `"doc"`, for `defun`, `defmacro` and `defgeneric`, interpreted and compiled, and after the file is loaded from a FASL
   - [ ] 13.10.3. Built-in functions, macros and special variables have no docstrings: `(documentation 'car 'function)` returns NIL. Acceptance: every external symbol of `COMMON-LISP` that names a function, macro or special variable returns a docstring
   - [ ] 13.10.4. `machine-instance`, `software-version`, `short-site-name` and `long-site-name` return NIL. Acceptance: `machine-instance` returns the host name `hostname` prints, `software-version` returns the kernel release `uname -r` prints, and the site names return a string
 

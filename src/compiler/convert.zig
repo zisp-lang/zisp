@@ -1721,7 +1721,18 @@ pub const Converter = struct {
             expansion = try self.keep(try self.ev.heap.allocCons(self.sym_lambda, with_params));
             try symbol_mod.plistPut(self.ev.heap, sym, try self.ev.interner.intern("%INLINE-EXPANSION"), expansion);
         }
-        return self.node(.{ .define_function = .{ .sym = sym, .lambda = l, .result = try self.keep(given), .expansion = expansion } });
+        const define = try self.node(.{ .define_function = .{ .sym = sym, .lambda = l, .result = try self.keep(given), .expansion = expansion } });
+        const doc = special_forms.bodyDocstring(self.ev, heap.cdr(after)) orelse return define;
+        const place = try special_forms.functionDocumentationPlace(self.ev, given);
+        const parts = try self.arena.alloc(*Node, 3);
+        parts[0] = try self.constant(place.sym);
+        parts[1] = try self.constant(place.key);
+        parts[2] = try self.constant(doc);
+        const record = try self.node(.{ .call_global = .{ .sym = try self.ev.interner.intern("%PUT"), .args = parts } });
+        const sequence = try self.arena.alloc(*Node, 2);
+        sequence[0] = record;
+        sequence[1] = define;
+        return self.node(.{ .progn = sequence });
     }
 
     fn convertDefine(self: *Converter, args: Value, kind: DefineKind) Error!*Node {

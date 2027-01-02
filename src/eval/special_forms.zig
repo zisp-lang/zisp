@@ -96,6 +96,32 @@ fn recordVariableDocumentation(ev: *Evaluator, name_sym: Value, rest: Value) Err
     try symbol_mod.plistPut(ev.heap, name_sym, try ev.interner.intern(VARIABLE_DOCUMENTATION_KEY), heap.car(doc_tail));
 }
 
+/// The docstring among the declarations at the front of a function or
+/// macro body: a string with a form after it.
+pub fn bodyDocstring(ev: *Evaluator, body: Value) ?Value {
+    var rest = body;
+    while (rest.isCons()) : (rest = heap.cdr(rest)) {
+        const form = heap.car(rest);
+        if (heap.isString(form)) return if (heap.cdr(rest).isCons()) form else null;
+        if (!(form.isCons() and heap.car(form).equalsRaw(ev.sym_declare))) return null;
+    }
+    return null;
+}
+
+/// The symbol and property `documentation` reads the function
+/// documentation of `name` from: `name` itself, or the symbol in a
+/// `(setf name)`.
+pub fn functionDocumentationPlace(ev: *Evaluator, name: Value) Error!struct { sym: Value, key: Value } {
+    if (name.isCons()) return .{ .sym = heap.car(heap.cdr(name)), .key = try ev.interner.intern("%DOCUMENTATION-SETF-FUNCTION") };
+    return .{ .sym = name, .key = try ev.interner.intern("%DOCUMENTATION-FUNCTION") };
+}
+
+fn recordFunctionDocumentation(ev: *Evaluator, name: Value, body: Value) Error!void {
+    const doc = bodyDocstring(ev, body) orelse return;
+    const place = try functionDocumentationPlace(ev, name);
+    try symbol_mod.plistPut(ev.heap, place.sym, place.key, doc);
+}
+
 fn defvar(ev: *Evaluator, args: Value) Error!Value {
     if (!args.isCons()) return Error.BadArgList;
     const name_sym = heap.car(args);
@@ -460,6 +486,7 @@ fn defun(ev: *Evaluator, args: Value) Error!Value {
     try noteInCompilationUnit(ev, .defined, name);
     const params = heap.car(after_name);
     try lambda_list.validate(ev, params, false);
+    try recordFunctionDocumentation(ev, given, heap.cdr(after_name));
     const body = try blockBody(ev, blockName(given), heap.cdr(after_name));
 
     try ev.env.captureCurrent();
@@ -500,6 +527,7 @@ fn defmacro(ev: *Evaluator, args: Value) Error!Value {
     if (!after_name.isCons()) return Error.BadArgList;
     const params = heap.car(after_name);
     try lambda_list.validate(ev, params, true);
+    try recordFunctionDocumentation(ev, name, heap.cdr(after_name));
     const body = try blockBody(ev, name, heap.cdr(after_name));
 
     const def_pos = if (ev.positions) |table| table.lookup(def_form) else null;

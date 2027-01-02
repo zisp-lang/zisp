@@ -112,7 +112,7 @@ test "eval and compile corpus" {
 
 test "data and control flow corpus" {
     const checked = try runCorpus("data-and-control-flow", @embedFile("lisp/data-and-control-flow-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 29), checked);
+    try testing.expectEqual(@as(u32, 30), checked);
 }
 
 test "constant pools" {

@@ -499,6 +499,38 @@ test "a binary fasl gives back what its source defines" {
     try testing.expect((try fx.evalStr(cross_checks)).equalsRaw(value.T));
 }
 
+test "a fasl keeps the docstrings of the functions and macros its source defines" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTemp(&tmp, "documented.lisp",
+        \\(defun documented-reorder (count) "Order COUNT more units." count)
+        \\(defun (setf documented-reorder) (count) "Set the reorder count." count)
+        \\(defmacro documented-with-stock (&body body) "Run BODY with the stock open." `(progn ,@body))
+        \\(defgeneric documented-restock (bin) (:documentation "Fill BIN."))
+    );
+    defer testing.allocator.free(path);
+    const form = try std.fmt.allocPrint(testing.allocator, "(namestring (compile-file \"{s}\"))", .{path});
+    defer testing.allocator.free(form);
+    const compiler = try newFx();
+    const fasl_path = try heap_mod.stringUtf8Alloc(testing.allocator, try compiler.evalStr(form));
+    compiler.deinit(testing.allocator);
+    defer testing.allocator.free(fasl_path);
+
+    const fx = try newFx();
+    defer fx.deinit(testing.allocator);
+    const load = try loadForm(fasl_path);
+    defer testing.allocator.free(load);
+    _ = try fx.evalStr(load);
+    try testing.expect((try fx.evalStr(
+        \\(equal (list (documentation 'documented-reorder 'function)
+        \\             (documentation '(setf documented-reorder) 'function)
+        \\             (documentation 'documented-with-stock 'function)
+        \\             (documentation 'documented-restock 'function))
+        \\       '("Order COUNT more units." "Set the reorder count."
+        \\         "Run BODY with the stock open." "Fill BIN."))
+    )).equalsRaw(value.T));
+}
+
 test "a compiled call to a setf function reaches the function after loading" {
     const fx = try newFx();
     defer fx.deinit(testing.allocator);
