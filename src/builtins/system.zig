@@ -51,6 +51,7 @@ pub fn registerSystem(ev: *Evaluator) !void {
     _ = try ev.defineNative("%MACHINE-TYPE", &machineTypeFn);
     _ = try ev.defineNative("LISP-IMPLEMENTATION-VERSION", &lispVersionFn);
     _ = try ev.defineNative("%SOFTWARE-TYPE", &softwareTypeFn);
+    if (zone_available) _ = try ev.defineNative("%LOCAL-TIME-OFFSET", &localTimeOffsetFn);
     _ = try ev.defineNative("EXIT", &quitFn);
 
     try installFeatures(ev);
@@ -672,6 +673,40 @@ fn softwareTypeFn(p: *anyopaque, args: []const Value) Error!Value {
     const ev = evaluator(p);
     if (args.len != 0) return Error.WrongArgCount;
     return ev.heap.allocString(@tagName(builtin.os.tag));
+}
+
+// --- the local time zone ---
+
+/// Freestanding and WASI builds have no time zone database.
+const zone_available = !@import("build_options").freestanding and builtin.os.tag != .wasi;
+
+const Tm = extern struct {
+    sec: c_int,
+    min: c_int,
+    hour: c_int,
+    mday: c_int,
+    mon: c_int,
+    year: c_int,
+    wday: c_int,
+    yday: c_int,
+    isdst: c_int,
+    gmtoff: c_long,
+    zone: ?[*:0]const u8,
+};
+
+extern "c" fn localtime_r(time: *const c_long, result: *Tm) ?*Tm;
+
+/// `(%local-time-offset unix-seconds)`: a list of the seconds east of
+/// Greenwich local time is at that moment, daylight saving included, and
+/// whether daylight saving is in effect.
+fn localTimeOffsetFn(p: *anyopaque, args: []const Value) Error!Value {
+    const ev = evaluator(p);
+    if (args.len != 1) return Error.WrongArgCount;
+    if (!args[0].isFixnum()) return ev.typeMismatch(args[0], "FIXNUM");
+    const time: c_long = @intCast(args[0].toFixnum());
+    var tm: Tm = undefined;
+    if (localtime_r(&time, &tm) == null) return ev.heap.list(&.{ Value.fromFixnum(0), value.NIL });
+    return ev.heap.list(&.{ Value.fromFixnum(tm.gmtoff), if (tm.isdst > 0) value.T else value.NIL });
 }
 
 // --- quit / exit ---

@@ -6,8 +6,7 @@
 ;;; --- universal time ---
 
 ;; Universal time counts seconds from 1900-01-01 00:00 in UTC, seventy
-;; years before the Unix epoch. No time zone is known here, so local time
-;; is taken as UTC with no daylight saving.
+;; years before the Unix epoch.
 (defconstant %unix-epoch-universal-time 2208988800)
 
 (defun get-universal-time ()
@@ -39,13 +38,24 @@
   (unless (and (rationalp time-zone) (<= -24 time-zone 24) (integerp (* time-zone 3600)))
     (error 'type-error :datum time-zone :expected-type '(rational -24 24))))
 
+(defun %local-offset (universal-time)
+  "The seconds east of Greenwich local time is at UNIVERSAL-TIME, daylight
+saving included, and whether daylight saving is in effect. A build with
+no time zone database, and a time beyond what the system can convert,
+take local time as UTC."
+  (let ((unix (- universal-time %unix-epoch-universal-time)))
+    (if (and (fboundp '%local-time-offset) (typep unix 'fixnum))
+        (values-list (%local-time-offset unix))
+        (values 0 nil))))
+
 (defun decode-universal-time (universal-time &optional time-zone)
   (unless (integerp universal-time)
     (error 'type-error :datum universal-time :expected-type 'integer))
   (when time-zone (%check-time-zone time-zone))
-  (let ((zone (or time-zone 0)))
+  (multiple-value-bind (east daylight)
+      (if time-zone (values (* time-zone -3600) nil) (%local-offset universal-time))
     (multiple-value-bind (days seconds)
-        (floor (- universal-time (* zone 3600)) 86400)
+        (floor (+ universal-time east) 86400)
       (multiple-value-bind (year month date)
           (%civil-from-days (- days 25567))
         (multiple-value-bind (hour rest) (floor seconds 3600)
@@ -53,8 +63,8 @@
             (values second minute hour date month year
                     ;; 1900-01-01 was a Monday, which is day 0.
                     (mod days 7)
-                    nil
-                    zone)))))))
+                    daylight
+                    (or time-zone (/ (- (if daylight 3600 0) east) 3600)))))))))
 
 (defun %full-year (year)
   "A year below 100 is the one within fifty years of now that ends in it."
@@ -69,9 +79,13 @@
 
 (defun encode-universal-time (second minute hour date month year &optional time-zone)
   (when time-zone (%check-time-zone time-zone))
-  (let ((days (+ (%days-from-civil (%full-year year) month date) 25567)))
-    (+ (* days 86400) (* hour 3600) (* minute 60) second
-       (* (or time-zone 0) 3600))))
+  (let* ((days (+ (%days-from-civil (%full-year year) month date) 25567))
+         (wall (+ (* days 86400) (* hour 3600) (* minute 60) second)))
+    (if time-zone
+        (+ wall (* time-zone 3600))
+        ;; The offset to subtract is the one in effect at the answer, which
+        ;; the offset at the wall time read as UTC leads to.
+        (- wall (%local-offset (- wall (%local-offset wall)))))))
 
 (defun get-decoded-time ()
   (decode-universal-time (get-universal-time)))

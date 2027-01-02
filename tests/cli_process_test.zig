@@ -62,6 +62,39 @@ test "the command-line arguments are NIL when nothing follows --" {
     try testing.expectEqualStrings("\nNIL NIL\n", outcome.stdout);
 }
 
+test "universal time decodes to local time in the TZ zone, with daylight saving in summer" {
+    const outcome = try run("TZ=CST6CDT,M3.2.0,M11.1.0 \"$0\" -q --batch" ++
+        " -e '(multiple-value-list (decode-universal-time (encode-universal-time 0 0 18 15 12 2026 0)))'" ++
+        " -e '(multiple-value-list (decode-universal-time (encode-universal-time 0 30 19 4 7 2026 0)))'" ++
+        " -e '(= (encode-universal-time 0 30 14 4 7 2026) (encode-universal-time 0 30 19 4 7 2026 0))'" ++
+        " -e '(= (encode-universal-time 0 0 12 15 12 2026) (encode-universal-time 0 0 18 15 12 2026 0))'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings(
+        "(0 0 12 15 12 2026 1 NIL 6)\n(0 30 14 4 7 2026 5 T 6)\nT\nT\n",
+        outcome.stdout,
+    );
+}
+
+test "get-decoded-time gives the hour date shows and zone 6 in Chicago, and zone 0 in UTC" {
+    const outcome = try run("h1=$(TZ=CST6CDT,M3.2.0,M11.1.0 date +%-H)" ++
+        "; chicago=$(TZ=CST6CDT,M3.2.0,M11.1.0 \"$0\" -q --batch -e '(multiple-value-bind (s m h) (get-decoded-time) (declare (ignore s m)) (format nil \"~D ~A\" h (nth-value 8 (get-decoded-time))))')" ++
+        "; h2=$(TZ=CST6CDT,M3.2.0,M11.1.0 date +%-H)" ++
+        "; case \"$chicago\" in \"\\\"$h1 6\\\"\"|\"\\\"$h2 6\\\"\") echo chicago ok;; *) echo \"$h1 $h2 $chicago\";; esac" ++
+        "; TZ=UTC \"$0\" -q --batch -e '(multiple-value-bind (s m h d mo y dow daylight zone) (get-decoded-time) (declare (ignore s m h d mo y dow)) (list daylight zone))'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("chicago ok\n(NIL 0)\n", outcome.stdout);
+}
+
+test "a time the system cannot convert to local time decodes as UTC" {
+    const outcome = try run("TZ=CST6CDT,M3.2.0,M11.1.0 \"$0\" -q --batch" ++
+        " -e '(nth-value 8 (decode-universal-time (expt 10 17)))'" ++
+        " -e '(nth-value 8 (decode-universal-time (expt 10 30)))'" ++
+        " -e '(handler-case (common-lisp::%local-time-offset \"now\") (type-error () :type-error))'" ++
+        " -e '(handler-case (common-lisp::%local-time-offset) (program-error () :program-error))'");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("0\n0\n:TYPE-ERROR\n:PROGRAM-ERROR\n", outcome.stdout);
+}
+
 test "an uncaught error prints its condition's report and exits with 1" {
     const outcome = try run("\"$0\" -q --batch --eval '(error \"Stock file is empty.\")'");
     defer outcome.deinit();
