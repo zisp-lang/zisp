@@ -412,6 +412,19 @@ fn isSafeSymbolChar(c: u8) bool {
     };
 }
 
+fn printStream(ctx: *PrintCtx, v: Value) PrintError!void {
+    if (ctx.settings.readably) return notReadable(v);
+    const stream = heap.asStream(v);
+    try ctx.writer.print("#<{s} ", .{stream.kind.typeName()});
+    if (stream.kind == .file and heap.isPathname(stream.path)) {
+        const text = pathname.namestringOf(ctx.allocator, stream.path) catch return error.WriteFailed;
+        defer ctx.allocator.free(text);
+        try printQuotedUtf8(ctx, text);
+        try ctx.writer.writeByte(' ');
+    }
+    try ctx.writer.print("{{{X}}}>", .{v.toHeapAddr()});
+}
+
 fn printHeap(ctx: *PrintCtx, v: Value, depth: u32) PrintError!void {
     switch (heap.heapType(v)) {
         .string => try printString(ctx, heap.asString(v).constSlice()),
@@ -435,7 +448,7 @@ fn printHeap(ctx: *PrintCtx, v: Value, depth: u32) PrintError!void {
             try ctx.writer.print("#.(EXT:%RANDOM-STATE-FROM-WORDS {d}. {d}. {d}. {d}.)", .{ words[0], words[1], words[2], words[3] });
         },
         .readtable => try writeUnreadable(ctx, v, "#<readtable>"),
-        .stream => try writeUnreadable(ctx, v, "#<stream>"),
+        .stream => try printStream(ctx, v),
         .structure => try printStructure(ctx, v, depth),
         .pathname => {
             if (ctx.settings.readably and !namestringReadsBack(heap.asPathname(v))) return notReadable(v);

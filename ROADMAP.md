@@ -849,7 +849,7 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.2.7. `*error-output*` writes to stdout, and the six standard stream variables hold one console stream rather than synonym streams. Acceptance: `*error-output*` writes to stderr, and `(synonym-stream-symbol *standard-output*)` returns a symbol
   - [x] 13.2.8. An uncaught error in a script prints only the report, such as `zisp: error: 5 is not of type LIST.` for a script whose `outer` calls `inner` with 5. Acceptance: it also prints the file and line of the form that was running and a backtrace that lists INNER and OUTER, to `*error-output*`, and the exit code stays 1
   - [x] 13.2.9. `ext:*command-line-arguments*` exists only when zisp runs a script file, so `zisp --batch -e '(print ext:*command-line-arguments*)' -- a b` fails to read the symbol. Acceptance: the symbol is always present, that command prints `("a" "b")`, and with no arguments after `--` it prints NIL
-- [ ] 13.3. Condition reports and slots
+- [x] 13.3. Condition reports and slots
   - [x] 13.3.1. Arithmetic, file, end-of-file and parse errors have no report: `(princ-to-string c)` gives `"#<DIVISION-BY-ZERO>"`, `"#<FILE-ERROR>"`, `"#<PARSE-ERROR>"`. Several `program-error`s print as `#<PROGRAM-ERROR>`. Acceptance: each prints a message naming what failed
   - [x] 13.3.2. Index and bound errors (`(elt "abc" 5)`, `(subseq "abc" 1 10)`, `(find 3 '(1 2 3) :start 5)`) report "An argument is not of the type the function needs." without the value. An unknown `:external-format` such as `:ebcdic` reports the same. Acceptance: each report names the value and what was expected
   - [x] 13.3.3. `arithmetic-error-operation` and `arithmetic-error-operands` return NIL for `(/ 7 0)` and for a float overflow. Acceptance: they return the function and its arguments
@@ -857,7 +857,7 @@ Each item below was reproduced with `zig-out/bin/zisp`. An item is done when a t
   - [x] 13.3.5. A caught `ext:fasl-version-error` returns NIL from `file-error-pathname`. Acceptance: it returns the fasl's pathname
   - [x] 13.3.6. `loop` syntax errors have the type `COMMON-LISP::%SIMPLE-PROGRAM-ERROR`, which `type-of` shows. Acceptance: `type-of` returns an exported condition type
   - [x] 13.3.7. `make-hash-table :weakness` signals a `program-error` with no message. Acceptance: the report names the unknown keyword
-  - [ ] 13.3.8. Reader errors report only `Error on the stream NIL.`, as for `ext:nosuch`. Acceptance: reading a symbol that is not external in its package reports the symbol and the package name, reading a name whose package does not exist reports that package name, and every other `reader-error` zisp signals reports what was wrong and the stream it came from
+  - [x] 13.3.8. Reader errors report only `Error on the stream NIL.`, as for `ext:nosuch`. Acceptance: reading a symbol that is not external in its package reports the symbol and the package name, reading a name whose package does not exist reports that package name, and every other `reader-error` zisp signals reports what was wrong and the stream it came from
 - [x] 13.4. Numbers and format
   - [x] 13.4.1. `(format nil "~2F" 0.5)` returns `".0"` and `(format nil "~2F" 0.7)` returns `"1.0"`. Acceptance: they return `".5"` and `".7"`
   - [x] 13.4.2. `(log (expt 10 400))` signals `floating-point-overflow`. Acceptance: it returns about 921.03, as SBCL does

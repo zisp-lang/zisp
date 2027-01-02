@@ -185,7 +185,7 @@ test "running another program" {
 
 test "files and file streams" {
     const checked = try runCorpus("file-streams", @embedFile("lisp/file-streams.lisp"));
-    try testing.expectEqual(@as(u32, 28), checked);
+    try testing.expectEqual(@as(u32, 29), checked);
 }
 
 test "inferred types in compiled code" {
@@ -265,7 +265,7 @@ test "format directives corpus" {
 
 test "reader syntax corpus" {
     const checked = try runCorpus("reader-syntax", @embedFile("lisp/reader-syntax-corpus.lisp"));
-    try testing.expectEqual(@as(u32, 29), checked);
+    try testing.expectEqual(@as(u32, 31), checked);
 }
 
 test "reader macros corpus" {

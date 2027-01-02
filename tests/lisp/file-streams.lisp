@@ -193,6 +193,15 @@
          (eq (failed-on (lambda () (ensure-directories-exist wild-directory))) wild-directory)
          (null (probe-file missing)))))
 
+;; A stream prints as its type, a file stream with its file, and its identity.
+(with-open-file (stream (scratch "printed.txt") :direction :output :if-exists :supersede)
+  (let ((printed (prin1-to-string stream)))
+    (and (eql 0 (search (format nil "#<FILE-STREAM ~S {" (namestring (pathname stream))) printed))
+         (eql 0 (search "#<STRING-STREAM {" (prin1-to-string (make-string-input-stream "a"))))
+         (eq (handler-case (let ((*print-readably* t)) (prin1-to-string stream))
+               (print-not-readable () :unreadable))
+             :unreadable))))
+
 ;; Deleting, and deleting what is not there.
 (progn
   (dolist (path (directory (scratch "**/*.*")))

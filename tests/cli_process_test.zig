@@ -89,6 +89,16 @@ test "an uncaught error in a script prints the form's file and line and a backtr
     try testing.expectEqual(@as(u8, 1), outcome.code);
 }
 
+test "a reader error in a script names the file stream and what was wrong" {
+    const outcome = try run("\"$0\" tests/lisp/reader-error-script.lisp");
+    defer outcome.deinit();
+    try testing.expectEqualStrings("\n1 ", outcome.stdout);
+    try testing.expect(std.mem.startsWith(u8, outcome.stderr, "zisp: error: Reader error on the stream #<FILE-STREAM \""));
+    try testing.expect(std.mem.indexOf(u8, outcome.stderr, "/tests/lisp/reader-error-script.lisp\" {") != null);
+    try testing.expect(std.mem.endsWith(u8, outcome.stderr, "}>: No reader macro is defined for #z.\n"));
+    try testing.expectEqual(@as(u8, 1), outcome.code);
+}
+
 test "an error a cleanup dropped is not reported for a later failure to read the script" {
     const outcome = try run("\"$0\" tests/lisp/dropped-error-script.lisp");
     defer outcome.deinit();

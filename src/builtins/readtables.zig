@@ -9,6 +9,7 @@ const eval_mod = @import("../eval/eval.zig");
 const function = @import("../eval/function.zig");
 const reader_mod = @import("../reader.zig");
 const streams = @import("streams.zig");
+const pathname_mod = @import("../runtime/pathname.zig");
 
 const Value = value.Value;
 const Evaluator = eval_mod.Evaluator;
@@ -116,28 +117,37 @@ pub fn failure(err: reader_mod.ReaderError) Error {
     };
 }
 
-/// `failure`, recording the package or symbol a prefix named that the
-/// read could not find as the report of the condition that stands for it.
+/// `failure`, recording for the condition that stands for it the stream
+/// that was being read and what was wrong. A reader with no stream of its
+/// own is given one over its text, which is a file stream when the text
+/// came from a file.
 pub fn failureIn(ev: *Evaluator, rd: *const Reader, err: reader_mod.ReaderError) Error {
     const native = failure(err);
-    if (rd.missingReport()) |text| {
-        var held = ev.heap.protect();
-        defer held.close();
-        held.push(try ev.heap.allocString(text)) catch |e| return e;
-        ev.noteReport("~A", held.items());
+    if (native != Error.EndOfFile and native != Error.ReaderError) return native;
+    var held = ev.heap.protect();
+    defer held.close();
+    held.push(rd.stream orelse streamOver(ev, rd) catch |e| return e) catch |e| return e;
+    ev.error_stream = held.items()[0];
+    if (rd.problemReport()) |text| {
+        held.push(ev.heap.allocString(text) catch |e| return e) catch |e| return e;
+        const items = held.items();
+        switch (err) {
+            error.NoSuchPackage, error.SymbolNotExternal => ev.noteReport("~A", items[1..]),
+            else => ev.noteReport("Reader error on the stream ~S: ~A.", &.{ items[0], items[1] }),
+        }
     }
     return native;
 }
 
-/// `failureIn`, recording the stream that was being read for the
-/// condition that stands for it. A reader with no stream of its own is
-/// given one over its text.
-fn failureOf(ev: *Evaluator, rd: *Reader, err: reader_mod.ReaderError) Error {
-    const native = failureIn(ev, rd, err);
-    if (native != Error.EndOfFile and native != Error.ReaderError) return native;
-    const stream = rd.stream orelse hostOpenStream(@ptrCast(ev), rd.source.src) catch |e| return e;
-    ev.error_stream = stream;
-    return native;
+fn streamOver(ev: *Evaluator, rd: *const Reader) Error!Value {
+    if (rd.file.len == 0) return hostOpenStream(@ptrCast(ev), rd.source.src);
+    var held = ev.heap.protect();
+    defer held.close();
+    try held.push(try pathname_mod.parseText(ev.heap, ev.interner, rd.file));
+    var stream = streams.emptyStream(.file, .input);
+    stream.path = held.items()[0];
+    stream.input = try ev.heap.allocator.dupe(u8, rd.source.src);
+    return ev.heap.allocStream(stream);
 }
 
 // --- readtables ------------------------------------------------------
@@ -242,7 +252,7 @@ fn builtinFn(comptime which: Builtin) function.NativeFn {
             rd.recursive = true;
             const result = rd.runBuiltin(which, char, arg) catch |e| {
                 finishOnStream(&rd);
-                return failureOf(ev, &rd, e);
+                return failureIn(ev, &rd, e);
             };
             finishOnStream(&rd);
             if (result) |v| return ev.set1(v);
@@ -457,7 +467,7 @@ fn readFrom(ev: *Evaluator, rd: *Reader) Error!?Value {
         // told apart from the rest of it, so the line is given up.
         const s = heap.asStream(rd.stream.?);
         if (s.kind == .console) s.position = s.input.len;
-        return failureOf(ev, rd, e);
+        return failureIn(ev, rd, e);
     };
     finishOnStream(rd);
     try held.push(form orelse value.NIL);
@@ -514,7 +524,7 @@ fn readDelimitedListFn(p: *anyopaque, args: []const Value) Error!Value {
     const list = rd.readDelimitedList(close) catch |e| {
         finishOnStream(&rd);
         try echoConsumed(ev, &rd, held.items()[1]);
-        return failureOf(ev, &rd, e);
+        return failureIn(ev, &rd, e);
     };
     finishOnStream(&rd);
     try held.push(list);
@@ -595,10 +605,10 @@ fn readFromStringFn(p: *anyopaque, args: []const Value) Error!Value {
     var rd = Reader.init(&source, ev.heap, ev.interner);
     install(ev, &rd);
     rd.preserve_whitespace = preserve;
-    const form = rd.read() catch |e| return failureOf(ev, &rd, e);
+    const form = rd.read() catch |e| return failureIn(ev, &rd, e);
     const consumed = std.unicode.utf8CountCodepoints(source.src[0..source.idx]) catch source.idx;
     const position = Value.fromFixnum(@intCast(start + consumed));
     if (form) |v| return ev.setValues(&.{ v, position });
-    if (signal_eof) return failureOf(ev, &rd, error.EndOfInput);
+    if (signal_eof) return failureIn(ev, &rd, error.EndOfInput);
     return ev.setValues(&.{ eof_value, position });
 }

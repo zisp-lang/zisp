@@ -158,8 +158,10 @@ pub const Reader = struct {
     last_error_pos: ?SourcePosition = null,
     /// What the last failing `read` could not find, as a sentence, when it
     /// failed on a package prefix.
-    missing_buffer: [256]u8 = undefined,
-    missing_len: usize = 0,
+    problem_buffer: [512]u8 = undefined,
+    problem_len: usize = 0,
+    token_buffer: [shortened_size]u8 = undefined,
+    package_buffer: [shortened_size]u8 = undefined,
     /// This read's region, which holds its readtable and stream.
     region: ?*stack_mod.Region = null,
     /// The region whose first slot holds the `#n=` labels: this read's,
@@ -195,15 +197,46 @@ pub const Reader = struct {
 
     /// The sentence naming the package or symbol the last failing `read`
     /// could not find, or null when it failed for another reason.
-    pub fn missingReport(self: *const Reader) ?[]const u8 {
-        if (self.missing_len == 0) return null;
-        return self.missing_buffer[0..self.missing_len];
+    pub fn problemReport(self: *const Reader) ?[]const u8 {
+        if (self.problem_len == 0) return null;
+        return self.problem_buffer[0..self.problem_len];
     }
 
-    fn failMissing(self: *Reader, p: Position, err: Error, comptime fmt: []const u8, args: anytype) Error {
-        const text = std.fmt.bufPrint(&self.missing_buffer, fmt, args) catch "";
-        self.missing_len = text.len;
+    fn describe(self: *Reader, comptime fmt: []const u8, args: anytype) void {
+        const text = std.fmt.bufPrint(&self.problem_buffer, fmt, args) catch &self.problem_buffer;
+        self.problem_len = text.len;
+    }
+
+    fn failWith(self: *Reader, err: Error, comptime fmt: []const u8, args: anytype) Error {
+        self.describe(fmt, args);
+        return self.fail(err);
+    }
+
+    fn failAtWith(self: *Reader, p: Position, err: Error, comptime fmt: []const u8, args: anytype) Error {
+        self.describe(fmt, args);
         return self.failAt(p, err);
+    }
+
+    fn bad(self: *Reader, comptime fmt: []const u8, args: anytype) Error {
+        return self.failWith(Error.BadToken, fmt, args);
+    }
+
+    fn badAt(self: *Reader, p: Position, comptime fmt: []const u8, args: anytype) Error {
+        return self.failAtWith(p, Error.BadToken, fmt, args);
+    }
+
+    /// The token's characters as UTF-8, shortened as `shorten` does.
+    fn tokenText(self: *Reader, chars: []const TokenChar) []const u8 {
+        var utf8: [shortened_size]u8 = undefined;
+        var len: usize = 0;
+        for (chars) |c| {
+            var enc: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(c.code, &enc) catch continue;
+            if (len + n > utf8.len) break;
+            @memcpy(utf8[len..][0..n], enc[0..n]);
+            len += n;
+        }
+        return shorten(utf8[0..len], &self.token_buffer);
     }
 
     /// Fail at the start of the object being read.
@@ -249,13 +282,13 @@ pub const Reader = struct {
         const Body = struct {
             fn run(rd: *Reader, call: Call) Error!?Value {
                 const step = if (call.which == .dispatch)
-                    try rd.readDispatch(readtable.entry(rd.table.?, call.char).dispatch)
+                    try rd.readDispatch(call.char, readtable.entry(rd.table.?, call.char).dispatch)
                 else
                     try rd.builtinMacro(call.which, call.char, call.arg);
                 return switch (step) {
                     .value => |v| v,
                     .none => null,
-                    .dot => rd.fail(Error.BadToken),
+                    .dot => rd.bad("A dot where an object should be", .{}),
                 };
             }
         };
@@ -268,7 +301,7 @@ pub const Reader = struct {
             switch (try self.readStep(c, false)) {
                 .value => |v| return v,
                 .none => {},
-                .dot => return self.fail(Error.BadToken),
+                .dot => return self.bad("A dot where an object should be", .{}),
             }
         }
     }
@@ -287,7 +320,7 @@ pub const Reader = struct {
     /// part of.
     fn enterWith(self: *Reader, comptime body: anytype, arg: anytype) ReturnOf(body) {
         self.last_error_pos = null;
-        self.missing_len = 0;
+        self.problem_len = 0;
         var region = self.heap.protect();
         defer region.close();
         try region.push(value.NIL);
@@ -367,7 +400,7 @@ pub const Reader = struct {
         const e = readtable.entry(self.table.?, c);
         return switch (e.syntax) {
             .whitespace => .none,
-            .invalid => self.fail(Error.BadToken),
+            .invalid => self.bad("The character {u} is not valid in a token", .{c}),
             .terminating_macro, .non_terminating_macro => self.callMacro(c, e),
             .constituent, .single_escape, .multiple_escape => blk: {
                 const start = self.char_pos;
@@ -386,14 +419,14 @@ pub const Reader = struct {
             switch (try self.readStep(c, false)) {
                 .value => |v| return v,
                 .none => {},
-                .dot => return self.fail(Error.BadToken),
+                .dot => return self.bad("A dot where an object should be", .{}),
             }
         }
     }
 
     fn callMacro(self: *Reader, c: u21, e: readtable.Entry) Error!Step {
         if (readtable.asBuiltin(e.function)) |b| {
-            if (b == .dispatch) return self.readDispatch(e.dispatch);
+            if (b == .dispatch) return self.readDispatch(c, e.dispatch);
             return self.builtinMacro(b, c, null);
         }
         const result = try self.callLisp(e.function, &.{ value.NIL, Value.fromChar(c) });
@@ -403,7 +436,7 @@ pub const Reader = struct {
     /// Call a macro function written in Lisp with the stream in the first
     /// argument's place, then carry on from where it left the stream.
     fn callLisp(self: *Reader, f: Value, args_in: []const Value) Error!?Value {
-        const host = self.host orelse return self.fail(Error.BadToken);
+        const host = self.host orelse return self.bad("A reader macro written in Lisp cannot run here", .{});
         const stream = try self.syncStreamOut();
         var args: [3]Value = undefined;
         @memcpy(args[0..args_in.len], args_in);
@@ -425,7 +458,7 @@ pub const Reader = struct {
 
     fn syncStreamOut(self: *Reader) Error!Value {
         if (self.stream == null) {
-            const host = self.host orelse return self.fail(Error.BadToken);
+            const host = self.host orelse return self.bad("A reader macro written in Lisp cannot run here", .{});
             self.stream = try host.openStream(host.context, self.source.src);
             self.stream_base = 0;
             self.opened_stream = true;
@@ -484,7 +517,7 @@ pub const Reader = struct {
                 },
                 .constituent, .non_terminating_macro => {
                     if (self.syntaxOf(x) == .constituent and readtable.invalidConstituent(x) and !self.suppress) {
-                        return self.fail(Error.BadToken);
+                        return self.bad("The character {u} is not valid in a token", .{x});
                     }
                     try token.append(gpa, x, false);
                 },
@@ -496,7 +529,7 @@ pub const Reader = struct {
                     if (self.preserve_whitespace) self.source.back(x);
                     return;
                 },
-                .invalid => return self.fail(Error.BadToken),
+                .invalid => return self.bad("The character {u} is not valid in a token", .{x}),
             }
             x = self.nextChar() orelse return;
         }
@@ -508,7 +541,7 @@ pub const Reader = struct {
         if (!token.escaped) {
             if (allDots(chars)) {
                 if (chars.len == 1 and allow_dot) return .dot;
-                return self.failAt(start, Error.BadToken);
+                return self.badAt(start, "A token of only dots", .{});
             }
             if (try self.numberFromToken(chars, start)) |n| return .{ .value = n };
         }
@@ -558,12 +591,12 @@ pub const Reader = struct {
             negative = digits[0] == '-';
             digits = digits[1..];
         }
-        if (digits.len == 0) return self.failAt(start, Error.BadToken);
+        if (digits.len == 0) return self.badAt(start, "The number {s} has no digits", .{shorten(text, &self.token_buffer)});
         var acc: i128 = 0;
         var fits = true;
         for (digits) |c| {
-            const d = digitValue(c) orelse return self.failAt(start, Error.BadToken);
-            if (d >= base) return self.failAt(start, Error.BadToken);
+            const d = digitValue(c) orelse return self.badAt(start, "{s} is not a number in base {d}", .{ shorten(text, &self.token_buffer), base });
+            if (d >= base) return self.badAt(start, "{s} is not a number in base {d}", .{ shorten(text, &self.token_buffer), base });
             acc = acc * base + d;
             if (acc > std.math.maxInt(i64)) {
                 fits = false;
@@ -574,27 +607,27 @@ pub const Reader = struct {
             const n: i64 = @intCast(if (negative) -acc else acc);
             if (n >= value.FIXNUM_MIN and n <= value.FIXNUM_MAX) return Value.fromFixnum(n);
         }
-        const big = bignum.parse(self.heap, digits, base, negative) catch return self.failAt(start, Error.BadToken);
-        return big orelse self.failAt(start, Error.BadToken);
+        const big = bignum.parse(self.heap, digits, base, negative) catch return self.badAt(start, "{s} is not a number in base {d}", .{ shorten(text, &self.token_buffer), base });
+        return big orelse self.badAt(start, "{s} is not a number in base {d}", .{ shorten(text, &self.token_buffer), base });
     }
 
     fn ratioFrom(self: *Reader, text: []const u8, base: u8, start: Position) Error!Value {
-        const slash = std.mem.indexOfScalar(u8, text, '/') orelse return self.failAt(start, Error.BadToken);
+        const slash = std.mem.indexOfScalar(u8, text, '/') orelse return self.badAt(start, "{s} is not a ratio", .{shorten(text, &self.token_buffer)});
         var held = self.heap.protect();
         defer held.close();
         try held.push(try self.integerFrom(text[0..slash], base, start));
         const den = try self.integerFrom(text[slash + 1 ..], base, start);
-        if (den.isFixnum() and den.toFixnum() == 0) return self.failAt(start, Error.BadToken);
-        return bignum.makeRatio(self.heap, held.items()[0], den) catch self.failAt(start, Error.BadToken);
+        if (den.isFixnum() and den.toFixnum() == 0) return self.badAt(start, "The ratio {s} has a zero denominator", .{shorten(text, &self.token_buffer)});
+        return bignum.makeRatio(self.heap, held.items()[0], den) catch self.badAt(start, "{s} is not a ratio", .{shorten(text, &self.token_buffer)});
     }
 
     fn floatFrom(self: *Reader, text: []const u8, start: Position) Error!Value {
         const scratch = try self.allocator().alloc(u8, text.len);
         defer self.allocator().free(scratch);
-        const fv = float_parse.parseFloatInto(scratch, text, self.default_float) catch return self.failAt(start, Error.BadToken);
+        const fv = float_parse.parseFloatInto(scratch, text, self.default_float) catch return self.badAt(start, "{s} is not a float", .{shorten(text, &self.token_buffer)});
         return switch (fv) {
-            .single => |x| if (std.math.isInf(x)) self.failAt(start, Error.BadToken) else Value.fromSingleFloat(x),
-            .double => |x| if (std.math.isInf(x)) self.failAt(start, Error.BadToken) else try self.heap.allocDoubleFloat(x),
+            .single => |x| if (std.math.isInf(x)) self.badAt(start, "The float {s} is too large", .{shorten(text, &self.token_buffer)}) else Value.fromSingleFloat(x),
+            .double => |x| if (std.math.isInf(x)) self.badAt(start, "The float {s} is too large", .{shorten(text, &self.token_buffer)}) else try self.heap.allocDoubleFloat(x),
         };
     }
 
@@ -626,7 +659,7 @@ pub const Reader = struct {
                 .preserve, .invert => c.code,
             };
             var buf: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(code, &buf) catch return self.fail(Error.BadToken);
+            const n = std.unicode.utf8Encode(code, &buf) catch return self.bad("A symbol name holds the surrogate code point {X}", .{code});
             try out.appendSlice(self.allocator(), buf[0..n]);
         }
         return out.toOwnedSlice(self.allocator());
@@ -638,7 +671,7 @@ pub const Reader = struct {
         var count: usize = 0;
         for (chars, 0..) |c, i| {
             if (c.escaped or c.code != ':') continue;
-            if (count == colons.len) return self.failAt(start, Error.BadToken);
+            if (count == colons.len) return self.badAt(start, "The symbol {s} has too many package markers", .{self.tokenText(chars)});
             colons[count] = i;
             count += 1;
         }
@@ -650,22 +683,22 @@ pub const Reader = struct {
         }
         const first = colons[0];
         const double = count == 2 and colons[1] == first + 1;
-        if (count > 2 or (count == 2 and !double)) return self.failAt(start, Error.BadToken);
+        if (count > 2 or (count == 2 and !double)) return self.badAt(start, "The symbol {s} has too many package markers", .{self.tokenText(chars)});
         const name_start = first + count;
         const escaped_name = if (escape_end) |at| at >= name_start else false;
-        if (name_start >= chars.len and first != 0 and !escaped_name) return self.failAt(start, Error.BadToken);
+        if (name_start >= chars.len and first != 0 and !escaped_name) return self.badAt(start, "The symbol {s} has a package prefix and no name", .{self.tokenText(chars)});
         const name = try self.foldName(chars[name_start..], case);
         defer self.allocator().free(name);
         if (first == 0) return self.interner.internKeyword(name);
         const package_name = try self.foldName(chars[0..first], case);
         defer self.allocator().free(package_name);
         const pkg = self.interner.registry.find(package_name) orelse
-            return self.failMissing(start, Error.NoSuchPackage, "The package {s} does not exist.", .{package_name});
+            return self.failAtWith(start, Error.NoSuchPackage, "The package {s} does not exist.", .{shorten(package_name, &self.package_buffer)});
         if (double) return self.interner.internIn(pkg, name);
         const found = pkg.findSymbol(name) orelse
-            return self.failMissing(start, Error.SymbolNotExternal, "The symbol {s} is not in the package {s}.", .{ name, pkg.name });
+            return self.failAtWith(start, Error.SymbolNotExternal, "The symbol {s} is not in the package {s}.", .{ shorten(name, &self.token_buffer), shorten(pkg.name, &self.package_buffer) });
         if (found.status != .external)
-            return self.failMissing(start, Error.SymbolNotExternal, "The symbol {s} is not external in the package {s}.", .{ name, pkg.name });
+            return self.failAtWith(start, Error.SymbolNotExternal, "The symbol {s} is not external in the package {s}.", .{ shorten(name, &self.token_buffer), shorten(pkg.name, &self.package_buffer) });
         return found.sym;
     }
 
@@ -677,7 +710,7 @@ pub const Reader = struct {
                 const list = try self.readDelimited(')', true, self.char_pos);
                 break :blk if (self.suppress) value.NIL else list;
             },
-            .right_paren => return self.fail(Error.UnbalancedParens),
+            .right_paren => return self.failWith(Error.UnbalancedParens, "An unmatched close parenthesis", .{}),
             .quote => try self.wrapNext("QUOTE"),
             .semicolon => {
                 while (self.nextChar()) |ch| if (ch == '\n') break;
@@ -690,7 +723,7 @@ pub const Reader = struct {
                 break :blk try self.wrapNext("QUASIQUOTE");
             },
             .comma => blk: {
-                if (self.backquote_depth == 0 and !self.suppress) return self.fail(Error.BadToken);
+                if (self.backquote_depth == 0 and !self.suppress) return self.bad("A comma outside a backquote", .{});
                 var name: []const u8 = "UNQUOTE";
                 if (self.source.peek()) |next| {
                     if (next == '@' or next == '.') {
@@ -703,7 +736,7 @@ pub const Reader = struct {
                 defer self.backquote_depth = depth;
                 break :blk try self.wrapNext(name);
             },
-            .dispatch => return self.fail(Error.BadToken),
+            .dispatch => return self.bad("The character {u} has no dispatch table", .{c}),
             else => return self.sharpMacro(which, c, arg),
         };
         return .{ .value = v };
@@ -755,7 +788,7 @@ pub const Reader = struct {
                     tail = cell;
                 },
                 .dot => {
-                    if (tail.equalsRaw(value.NIL)) return self.fail(Error.BadToken);
+                    if (tail.equalsRaw(value.NIL)) return self.bad("A dot with no object before it", .{});
                     const rest = try self.readDottedTail();
                     heap_mod.setCdr(self.heap, tail, rest);
                     try self.expectClose(close, open_pos);
@@ -768,11 +801,11 @@ pub const Reader = struct {
     fn readDottedTail(self: *Reader) Error!Value {
         while (true) {
             const c = self.skipWhitespace() orelse return self.fail(Error.EndOfInput);
-            if (c == ')') return self.fail(Error.BadToken);
+            if (c == ')') return self.bad("A dot with no object after it", .{});
             switch (try self.readStep(c, false)) {
                 .value => |v| return v,
                 .none => {},
-                .dot => return self.fail(Error.BadToken),
+                .dot => return self.bad("A second dot in a dotted list", .{}),
             }
         }
     }
@@ -784,7 +817,7 @@ pub const Reader = struct {
             if (c == close) return;
             switch (try self.readStep(c, false)) {
                 .none => {},
-                else => return self.fail(Error.BadToken),
+                else => return self.bad("More than one object after the dot in a dotted list", .{}),
             }
         }
     }
@@ -805,7 +838,7 @@ pub const Reader = struct {
 
     // --- dispatching macro characters --------------------------------
 
-    fn readDispatch(self: *Reader, dispatch: Value) Error!Step {
+    fn readDispatch(self: *Reader, char: u21, dispatch: Value) Error!Step {
         const start = self.char_pos;
         var arg: ?u64 = null;
         const digits_start = self.source.idx;
@@ -821,9 +854,9 @@ pub const Reader = struct {
             sub = try self.nextCharOrEnd();
         }
         const digits_end = self.source.idx - self.source.last_width;
-        if (dispatch.equalsRaw(value.NIL)) return self.failAt(start, Error.BadToken);
+        if (dispatch.equalsRaw(value.NIL)) return self.badAt(start, "The character {u} has no dispatch table", .{char});
         const f = readtable.subFunction(dispatch, sub);
-        if (f.equalsRaw(value.NIL)) return self.failAt(start, Error.BadToken);
+        if (f.equalsRaw(value.NIL)) return self.badAt(start, "No reader macro is defined for {u}{u}", .{ char, sub });
 
         var arg_value: ?Value = null;
         if (arg) |n| {
@@ -840,7 +873,7 @@ pub const Reader = struct {
     /// The numeric argument of a dispatching macro, as a count.
     fn argCount(self: *Reader, arg: ?Value) Error!?usize {
         const a = arg orelse return null;
-        if (!a.isFixnum()) return self.fail(Error.BadToken);
+        if (!a.isFixnum()) return self.bad("The numeric argument of a dispatching macro is too large", .{});
         return @intCast(a.toFixnum());
     }
 
@@ -857,8 +890,8 @@ pub const Reader = struct {
             .sharp_x => try self.readRational(16),
             .sharp_r => blk: {
                 if (self.suppress) break :blk try self.readRational(10);
-                const radix = (try self.argCount(arg)) orelse return self.fail(Error.BadToken);
-                if (radix < 2 or radix > 36) return self.fail(Error.BadToken);
+                const radix = (try self.argCount(arg)) orelse return self.bad("#R needs a radix, as in #2R101", .{});
+                if (radix < 2 or radix > 36) return self.bad("The radix {d} of #R is not from 2 to 36", .{radix});
                 break :blk try self.readRational(@intCast(radix));
             },
             .sharp_c => try self.readComplex(),
@@ -893,12 +926,12 @@ pub const Reader = struct {
         var len: usize = 0;
         for (chars) |c| {
             var enc: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(c.code, &enc) catch return self.failAt(start, Error.BadToken);
-            if (len + n > buf.len) return self.failAt(start, Error.BadToken);
+            const n = std.unicode.utf8Encode(c.code, &enc) catch return self.badAt(start, "A character name holds the surrogate code point {X}", .{c.code});
+            if (len + n > buf.len) return self.badAt(start, "No character is named {s}", .{self.tokenText(chars)});
             @memcpy(buf[len..][0..n], enc[0..n]);
             len += n;
         }
-        const code = decodeCharName(buf[0..len]) orelse return self.failAt(start, Error.BadToken);
+        const code = decodeCharName(buf[0..len]) orelse return self.badAt(start, "No character is named {s}", .{shorten(buf[0..len], &self.token_buffer)});
         return Value.fromChar(code);
     }
 
@@ -913,14 +946,14 @@ pub const Reader = struct {
             switch (try self.readStep(c, false)) {
                 .value => |elem| try held.push(elem),
                 .none => {},
-                .dot => return self.fail(Error.BadToken),
+                .dot => return self.bad("A dot where an object should be", .{}),
             }
         }
         if (self.suppress) return value.NIL;
         const elements = held.items();
         const length = (try self.argCount(arg)) orelse return self.heap.allocVector(elements);
-        if (elements.len > length) return self.fail(Error.BadToken);
-        if (elements.len == 0 and length > 0) return self.fail(Error.BadToken);
+        if (elements.len > length) return self.bad("The vector has {d} elements, more than its length {d}", .{ elements.len, length });
+        if (elements.len == 0 and length > 0) return self.bad("The vector of length {d} has no element to fill it with", .{length});
         const v = try self.heap.allocArray(&.{length}, .t);
         const slots = heap_mod.arrayElements(v);
         for (slots, 0..) |*slot, i| slot.* = elements[@min(i, elements.len - 1)];
@@ -941,11 +974,11 @@ pub const Reader = struct {
         if (self.suppress) return value.NIL;
         const bits = token.chars.items;
         for (bits) |b| {
-            if (b.escaped or (b.code != '0' and b.code != '1')) return self.fail(Error.BadToken);
+            if (b.escaped or (b.code != '0' and b.code != '1')) return self.bad("The bit vector holds {u}, which is not 0 or 1", .{b.code});
         }
         const length = (try self.argCount(arg)) orelse bits.len;
-        if (bits.len > length) return self.fail(Error.BadToken);
-        if (bits.len == 0 and length > 0) return self.fail(Error.BadToken);
+        if (bits.len > length) return self.bad("The bit vector has {d} bits, more than its length {d}", .{ bits.len, length });
+        if (bits.len == 0 and length > 0) return self.bad("The bit vector of length {d} has no bit to fill it with", .{length});
         const v = try self.heap.allocArray(&.{length}, .bit);
         for (heap_mod.arrayElements(v), 0..) |*slot, i| {
             slot.* = Value.fromFixnum(if (bits[@min(i, bits.len - 1)].code == '1') 1 else 0);
@@ -961,7 +994,7 @@ pub const Reader = struct {
             .constituent, .non_terminating_macro, .single_escape, .multiple_escape => try self.readToken(token, first, false),
             else => {
                 self.source.back(first);
-                if (!self.suppress) return self.fail(Error.BadToken);
+                if (!self.suppress) return self.bad("A dispatching macro needs a token after it", .{});
             },
         }
     }
@@ -980,7 +1013,7 @@ pub const Reader = struct {
         if (self.suppress) return value.NIL;
         const chars = token.chars.items;
         for (chars) |c| {
-            if (!c.escaped and c.code == ':') return self.failAt(start, Error.BadToken);
+            if (!c.escaped and c.code == ':') return self.badAt(start, "The uninterned symbol {s} holds a package marker", .{self.tokenText(chars)});
         }
         const name = try self.foldName(chars, self.effectiveCase(chars));
         defer self.allocator().free(name);
@@ -992,9 +1025,9 @@ pub const Reader = struct {
         const form = try self.readObject();
         if (self.suppress) return value.NIL;
         if (self.variable("*READ-EVAL*")) |cell| {
-            if (cell.equalsRaw(value.NIL)) return self.fail(Error.BadToken);
+            if (cell.equalsRaw(value.NIL)) return self.bad("#. cannot evaluate while *read-eval* is false", .{});
         }
-        const host = self.host orelse return self.fail(Error.BadToken);
+        const host = self.host orelse return self.bad("#. cannot evaluate here", .{});
         var held = self.heap.protect();
         defer held.close();
         try held.push(form);
@@ -1008,13 +1041,13 @@ pub const Reader = struct {
         defer token.deinit(self.allocator());
         try self.readFollowingToken(&token);
         if (self.suppress) return value.NIL;
-        if (token.escaped) return self.failAt(start, Error.BadToken);
-        const text = (try self.asciiText(token.chars.items)) orelse return self.failAt(start, Error.BadToken);
+        if (token.escaped) return self.badAt(start, "A rational in base {d} holds an escaped character", .{radix});
+        const text = (try self.asciiText(token.chars.items)) orelse return self.badAt(start, "{s} is not a rational in base {d}", .{ self.tokenText(token.chars.items), radix });
         defer self.allocator().free(text);
         return switch (classifyNumber(text, radix)) {
             .integer => self.integerFrom(text, radix, start),
             .ratio => self.ratioFrom(text, radix, start),
-            else => self.failAt(start, Error.BadToken),
+            else => self.badAt(start, "{s} is not a rational in base {d}", .{ shorten(text, &self.token_buffer), radix }),
         };
     }
 
@@ -1023,10 +1056,10 @@ pub const Reader = struct {
         const start = self.char_pos;
         const parts = try self.readObject();
         if (self.suppress) return value.NIL;
-        if (!parts.isCons()) return self.failAt(start, Error.BadToken);
+        if (!parts.isCons()) return self.badAt(start, "#C needs a list of two real numbers", .{});
         const rest = heap_mod.cdr(parts);
-        if (!rest.isCons() or !heap_mod.cdr(rest).equalsRaw(value.NIL)) return self.failAt(start, Error.BadToken);
-        return complex.make(self.heap, heap_mod.car(parts), heap_mod.car(rest)) catch self.failAt(start, Error.BadToken);
+        if (!rest.isCons() or !heap_mod.cdr(rest).equalsRaw(value.NIL)) return self.badAt(start, "#C needs a list of two real numbers", .{});
+        return complex.make(self.heap, heap_mod.car(parts), heap_mod.car(rest)) catch self.badAt(start, "#C needs a list of two real numbers", .{});
     }
 
     /// `#nA contents`: an array of rank n whose dimensions are the lengths
@@ -1035,8 +1068,8 @@ pub const Reader = struct {
         const start = self.char_pos;
         const contents = try self.readObject();
         if (self.suppress) return value.NIL;
-        const rank = (try self.argCount(arg)) orelse return self.failAt(start, Error.BadToken);
-        if (rank >= heap_mod.ARRAY_RANK_LIMIT) return self.failAt(start, Error.BadToken);
+        const rank = (try self.argCount(arg)) orelse return self.badAt(start, "#A needs a rank, as in #2A((1 2) (3 4))", .{});
+        if (rank >= heap_mod.ARRAY_RANK_LIMIT) return self.badAt(start, "The rank {d} of #A is too large", .{rank});
         var held = self.heap.protect();
         defer held.close();
         try held.push(contents);
@@ -1044,12 +1077,12 @@ pub const Reader = struct {
         defer self.allocator().free(sizes);
         var level = contents;
         for (sizes) |*size| {
-            size.* = sequenceLength(level) orelse return self.failAt(start, Error.BadToken);
+            size.* = sequenceLength(level) orelse return self.badAt(start, "The contents of #{d}A are not sequences {d} levels deep", .{ rank, rank });
             if (size.* > 0) level = sequenceElement(level, 0);
         }
         var elements: std.ArrayListUnmanaged(Value) = .empty;
         defer elements.deinit(self.allocator());
-        if (!try flattenArrayContents(self.allocator(), contents, sizes, &elements)) return self.failAt(start, Error.BadToken);
+        if (!try flattenArrayContents(self.allocator(), contents, sizes, &elements)) return self.badAt(start, "The contents of #{d}A are sequences of unequal lengths", .{rank});
         const result = try self.heap.allocArray(sizes, .t);
         @memcpy(heap_mod.arrayElements(result), elements.items);
         return result;
@@ -1060,15 +1093,15 @@ pub const Reader = struct {
         const start = self.char_pos;
         const form = try self.readObject();
         if (self.suppress) return value.NIL;
-        if (!form.isCons()) return self.failAt(start, Error.BadToken);
-        const found = self.interner.cl.findPresent("%READ-STRUCTURE") orelse return self.failAt(start, Error.BadToken);
+        if (!form.isCons()) return self.badAt(start, "#S needs a list that starts with a structure name", .{});
+        const found = self.interner.cl.findPresent("%READ-STRUCTURE") orelse return self.badAt(start, "#S cannot make a structure here", .{});
         const f = symbol.symbol(found.sym).function_cell;
-        const host = self.host orelse return self.failAt(start, Error.BadToken);
+        const host = self.host orelse return self.badAt(start, "#S cannot make a structure here", .{});
         var held = self.heap.protect();
         defer held.close();
         try held.push(form);
         const made = (try host.call(host.context, f, &.{form})) orelse value.NIL;
-        if (made.equalsRaw(value.NIL)) return self.failAt(start, Error.BadToken);
+        if (made.equalsRaw(value.NIL)) return self.badAt(start, "#S names no structure it can make", .{});
         return made;
     }
 
@@ -1077,11 +1110,11 @@ pub const Reader = struct {
         const start = self.char_pos;
         const namestring = try self.readObject();
         if (self.suppress) return value.NIL;
-        if (!heap_mod.isString(namestring)) return self.failAt(start, Error.BadToken);
-        if (!pathnames_available) return self.failAt(start, Error.BadToken);
+        if (!heap_mod.isString(namestring)) return self.badAt(start, "#P needs a string", .{});
+        if (!pathnames_available) return self.badAt(start, "#P cannot make a pathname in this build", .{});
         const text = try heap_mod.stringUtf8Alloc(self.allocator(), namestring);
         defer self.allocator().free(text);
-        return pathname_mod.parseText(self.heap, self.interner, text) catch self.failAt(start, Error.BadToken);
+        return pathname_mod.parseText(self.heap, self.interner, text) catch self.badAt(start, "{s} is not a namestring #P can parse", .{shorten(text, &self.token_buffer)});
     }
 
     fn skipBlockComment(self: *Reader) Error!void {
@@ -1126,9 +1159,10 @@ pub const Reader = struct {
             return value.NIL;
         }
         const start = self.char_pos;
-        const number = arg orelse return self.failAt(start, Error.BadToken);
-        const region = self.labels orelse return self.failAt(start, Error.BadToken);
-        if (self.labelEntry(number) != null) return self.failAt(start, Error.BadToken);
+        const number = arg orelse return self.badAt(start, "#= needs a label number, as in #1=", .{});
+        if (!number.isFixnum()) return self.badAt(start, "The label number is too large", .{});
+        const region = self.labels orelse return self.badAt(start, "#= cannot define a label here", .{});
+        if (self.labelEntry(number) != null) return self.badAt(start, "The label {d} is defined twice", .{number.toFixnum()});
         var held = self.heap.protect();
         defer held.close();
         try held.push(try self.heap.allocCons(value.NIL, value.NIL));
@@ -1136,7 +1170,7 @@ pub const Reader = struct {
         const entry = try self.heap.allocCons(number, placeholder);
         region.setItem(LABELS_SLOT, try self.heap.allocCons(entry, region.items()[LABELS_SLOT]));
         const object = try self.readObject();
-        if (object.equalsRaw(placeholder)) return self.failAt(start, Error.BadToken);
+        if (object.equalsRaw(placeholder)) return self.badAt(start, "The object labeled {d} is only a reference to itself", .{number.toFixnum()});
         heap_mod.setCdr(self.heap, entry, object);
         var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
         defer seen.deinit(self.allocator());
@@ -1145,8 +1179,9 @@ pub const Reader = struct {
 
     fn readLabelReference(self: *Reader, arg: ?Value) Error!Value {
         if (self.suppress) return value.NIL;
-        const number = arg orelse return self.fail(Error.BadToken);
-        const entry = self.labelEntry(number) orelse return self.fail(Error.BadToken);
+        const number = arg orelse return self.bad("## needs a label number, as in #1#", .{});
+        if (!number.isFixnum()) return self.bad("The label number is too large", .{});
+        const entry = self.labelEntry(number) orelse return self.bad("No object is labeled {d}", .{number.toFixnum()});
         return heap_mod.cdr(entry);
     }
 
@@ -1235,32 +1270,32 @@ pub const Reader = struct {
     /// `(not e)` takes exactly one operand.
     pub fn evalFeatureExpr(self: *Reader, expr: Value) Error!bool {
         if (expr.isSymbol()) return self.hasFeature(expr);
-        if (!expr.isCons()) return Error.BadToken;
+        if (!expr.isCons()) return self.bad("The feature expression is not a symbol or a list", .{});
         const op_v = heap_mod.car(expr);
-        if (!op_v.isSymbol()) return Error.BadToken;
+        if (!op_v.isSymbol()) return self.bad("The feature expression does not start with AND, OR or NOT", .{});
         const op_name = symbol.name(op_v);
         var args = heap_mod.cdr(expr);
         if (std.ascii.eqlIgnoreCase(op_name, "OR")) {
             while (args.isCons()) : (args = heap_mod.cdr(args)) {
                 if (try self.evalFeatureExpr(heap_mod.car(args))) return true;
             }
-            if (!args.equalsRaw(value.NIL)) return Error.BadToken;
+            if (!args.equalsRaw(value.NIL)) return self.bad("The feature expression is a dotted list", .{});
             return false;
         }
         if (std.ascii.eqlIgnoreCase(op_name, "AND")) {
             while (args.isCons()) : (args = heap_mod.cdr(args)) {
                 if (!try self.evalFeatureExpr(heap_mod.car(args))) return false;
             }
-            if (!args.equalsRaw(value.NIL)) return Error.BadToken;
+            if (!args.equalsRaw(value.NIL)) return self.bad("The feature expression is a dotted list", .{});
             return true;
         }
         if (std.ascii.eqlIgnoreCase(op_name, "NOT")) {
-            if (!args.isCons()) return Error.BadToken;
+            if (!args.isCons()) return self.bad("NOT in a feature expression needs one operand", .{});
             const only = heap_mod.car(args);
-            if (!heap_mod.cdr(args).equalsRaw(value.NIL)) return Error.BadToken;
+            if (!heap_mod.cdr(args).equalsRaw(value.NIL)) return self.bad("NOT in a feature expression needs one operand", .{});
             return !(try self.evalFeatureExpr(only));
         }
-        return Error.BadToken;
+        return self.bad("The feature expression does not start with AND, OR or NOT", .{});
     }
 };
 
@@ -1271,6 +1306,24 @@ const NumberKind = enum { none, integer, decimal_integer, ratio, float };
 /// Which number syntax of CLHS 2.3.1 `text` has, integers being read in
 /// `base` and floats always in decimal. An integer reading takes
 /// precedence, which is how `1e5` is an integer in base sixteen.
+/// The longest name or token a reader report quotes whole.
+const shortened_limit = 128;
+const shortened_size = shortened_limit + "...".len;
+
+/// `text`, or its first `shortened_limit` bytes and `...` when it is
+/// longer, so a report stays within `problem_buffer`.
+fn shorten(text: []const u8, buf: *[shortened_size]u8) []const u8 {
+    if (text.len <= shortened_limit) {
+        @memcpy(buf[0..text.len], text);
+        return buf[0..text.len];
+    }
+    var len: usize = shortened_limit;
+    while (len > 0 and (text[len] & 0xC0) == 0x80) len -= 1;
+    @memcpy(buf[0..len], text[0..len]);
+    @memcpy(buf[len..][0..3], "...");
+    return buf[0 .. len + 3];
+}
+
 fn classifyNumber(text: []const u8, base: u8) NumberKind {
     var i: usize = 0;
     if (text.len > 0 and (text[0] == '+' or text[0] == '-')) i = 1;

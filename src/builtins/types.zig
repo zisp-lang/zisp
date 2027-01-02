@@ -254,7 +254,7 @@ fn typeOfFn(p: *anyopaque, args: []const Value) Error!Value {
     }
     if (heap.isStructure(v) and heap.asStructure(v).name.isSymbol()) return heap.asStructure(v).name;
     if (bignum.isInteger(v)) return integerTypeOf(ev, v);
-    if (heap.isStream(v)) return ev.interner.intern(streamTypeName(heap.asStream(v).kind));
+    if (heap.isStream(v)) return ev.interner.intern(heap.StreamKind.typeName(heap.asStream(v).kind));
     if (heap.isString(v) or heap.isArray(v)) return arrayTypeOf(ev, v);
     if (v.tag() == .char) return ev.interner.intern(characterTypeName(v.toChar()));
     if (function.isCompiledFunction(v)) return ev.interner.intern("COMPILED-FUNCTION");
@@ -287,19 +287,6 @@ fn integerTypeOf(ev: *Evaluator, v: Value) Error!Value {
     if (v.isFixnum()) return ev.heap.list(&.{ integer, Value.fromFixnum(0), Value.fromFixnum(value.FIXNUM_MAX) });
     const above_fixnums = try ev.heap.list(&.{Value.fromFixnum(value.FIXNUM_MAX)});
     return ev.heap.list(&.{ integer, above_fixnums });
-}
-
-fn streamTypeName(kind: heap.StreamKind) []const u8 {
-    return switch (kind) {
-        .file => "FILE-STREAM",
-        .string => "STRING-STREAM",
-        .two_way => "TWO-WAY-STREAM",
-        .broadcast => "BROADCAST-STREAM",
-        .synonym => "SYNONYM-STREAM",
-        .concatenated => "CONCATENATED-STREAM",
-        .echo => "ECHO-STREAM",
-        .console, .pretty => "STREAM",
-    };
 }
 
 /// A string with no fill pointer and no adjustability is a simple string.

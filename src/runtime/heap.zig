@@ -183,7 +183,31 @@ pub const HeapArray = extern struct {
 };
 
 /// What a stream is attached to.
-pub const StreamKind = enum(u8) { file, string, console, pretty, two_way, broadcast, synonym, concatenated, echo };
+pub const StreamKind = enum(u8) {
+    file,
+    string,
+    console,
+    pretty,
+    two_way,
+    broadcast,
+    synonym,
+    concatenated,
+    echo,
+
+    /// What `type-of` returns for a stream of this kind.
+    pub fn typeName(kind: StreamKind) []const u8 {
+        return switch (kind) {
+            .file => "FILE-STREAM",
+            .string => "STRING-STREAM",
+            .two_way => "TWO-WAY-STREAM",
+            .broadcast => "BROADCAST-STREAM",
+            .synonym => "SYNONYM-STREAM",
+            .concatenated => "CONCATENATED-STREAM",
+            .echo => "ECHO-STREAM",
+            .console, .pretty => "STREAM",
+        };
+    }
+};
 
 /// Which operations a stream allows.
 pub const StreamDirection = enum(u8) { input, output, io, probe };
