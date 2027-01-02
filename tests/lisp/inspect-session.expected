@@ -32,11 +32,11 @@ Inspect> #S(POINT :X 1 :Y (2 3)) is a structure of type POINT.
   1: Y = (2 3)
 Inspect> NIL
 * #<STANDARD-CLASS ACCOUNT>
-* #<ACCOUNT  {address}> is an instance of ACCOUNT.
+* #<ACCOUNT {address}> is an instance of ACCOUNT.
   0: OWNER = "Ada"
   1: BALANCE is unbound
 Inspect> "Ada" is of type (SIMPLE-ARRAY CHARACTER (3)).
-Inspect> #<ACCOUNT  {address}> is an instance of ACCOUNT.
+Inspect> #<ACCOUNT {address}> is an instance of ACCOUNT.
   0: OWNER = "Ada"
   1: BALANCE is unbound
 Inspect> ;; BALANCE is unbound.

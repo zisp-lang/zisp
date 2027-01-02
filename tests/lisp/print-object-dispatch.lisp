@@ -78,6 +78,30 @@
   (defmethod print-object ((x unreadable) stream)
     (print-unreadable-object (x stream :type t) (write-string "body" stream)))
   (equal (prin1-to-string (make-instance 'unreadable)) "#<UNREADABLE body>"))
+(progn
+  (defclass unreadable-empty () ())
+  (let* ((instance (make-instance 'unreadable-empty))
+         (printed (prin1-to-string instance))
+         (address (subseq printed (position #\{ printed) (1- (length printed)))))
+    (flet ((with-body (type identity)
+             (with-output-to-string (stream)
+               (if type
+                   (if identity
+                       (print-unreadable-object (instance stream :type t :identity t)
+                         (write-string "body" stream))
+                       (print-unreadable-object (instance stream :type t)))
+                   (if identity
+                       (print-unreadable-object (instance stream :identity t)
+                         (write-string "body" stream))
+                       (print-unreadable-object (instance stream)))))))
+      (and (equal printed (format nil "#<UNREADABLE-EMPTY ~A>" address))
+           (equal (with-body t nil) "#<UNREADABLE-EMPTY>")
+           (equal (with-output-to-string (stream)
+                    (print-unreadable-object (instance stream :identity t)))
+                  (format nil "#<~A>" address))
+           (equal (with-body nil t) (format nil "#<body ~A>" address))
+           (equal (with-body t t) (format nil "#<UNREADABLE-EMPTY body ~A>" address))
+           (equal (with-body nil nil) "#<>")))))
 
 ;;; describe
 
